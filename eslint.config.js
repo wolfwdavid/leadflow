@@ -78,6 +78,8 @@ export default tseslint.config(
 	},
 	{
 		files: ['src/lib/core/**/*.ts'],
+		// Core's tests check the pipeline against the generator's ground truth; core's source never sees it.
+		ignores: ['src/lib/core/**/*.test.ts'],
 		rules: {
 			'no-restricted-imports': [
 				'error',
