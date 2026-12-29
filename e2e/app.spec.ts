@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { contrast, hexToRgb, type Rgb } from '../src/lib/ui/contrast.ts';
 
 let failedResponses: string[];
 let consoleErrors: string[];
@@ -51,9 +52,12 @@ async function replay(page: Page) {
 	await expect(page.getByRole('status')).toHaveText(FINISHED);
 }
 
+const payloadTable = (page: Page) =>
+	page.getByRole('table', { name: 'Every payload in the batch, in order' });
+
 // Every row of the payload table as an object keyed by its column heading.
 async function tableRows(page: Page): Promise<Record<string, string>[]> {
-	const table = page.getByRole('table', { name: 'Every payload in the batch, in order' });
+	const table = payloadTable(page);
 	return table.evaluate((element) => {
 		const clean = (cell: Element) => (cell.textContent ?? '').replace(/\s+/g, ' ').trim();
 		const headings = [...element.querySelectorAll('thead th')].map(clean);
@@ -201,7 +205,7 @@ test('replays without pacing when reduced motion is asked for', async ({ page })
 
 // Opens the lead of the payload table's row at this position, and returns its dialog.
 async function openRow(page: Page, index: number, leadId: string) {
-	const row = page.locator('main > table > tbody > tr').nth(index);
+	const row = payloadTable(page).locator('tbody tr').nth(index);
 	await row.getByRole('button', { name: `Open ${leadId}`, exact: true }).click();
 	const dialog = page.getByRole('dialog');
 	await expect(dialog).toBeVisible();
@@ -363,7 +367,9 @@ test('works with the keyboard alone and keeps focus', async ({ page }) => {
 		page.getByRole('textbox', { name: 'Payload as JSON' }),
 		page.getByRole('button', { name: 'Run payload', exact: true }),
 		page.getByRole('button', { name: 'Clear pasted payloads', exact: true }),
-		page.locator('summary', { hasText: 'Scoring rules' })
+		page.locator('summary', { hasText: 'Scoring rules' }),
+		// The table scrolls inside its own region on a narrow screen, so the region takes focus.
+		page.getByRole('region', { name: 'Every payload in the batch, in order' })
 	];
 	for (const [position, stop] of between.entries()) {
 		await page.keyboard.press('Tab');
@@ -371,7 +377,7 @@ test('works with the keyboard alone and keeps focus', async ({ page }) => {
 		await focusIsVisible(`stop ${position + 1} between the button and the table`);
 	}
 	await page.keyboard.press('Tab');
-	const open = page.locator('main > table > tbody > tr').first().getByRole('button');
+	const open = payloadTable(page).locator('tbody tr').first().getByRole('button');
 	await expect(open).toHaveText('Open p001');
 	await expect(open).toBeFocused();
 	await focusIsVisible('open button');
@@ -1117,6 +1123,428 @@ test('opens a same-company lead from the lead view', async ({ page }) => {
 	await page.keyboard.press('Escape');
 	await expect(dialog).toBeHidden();
 	await expect(
-		page.locator('main > table > tbody > tr').nth(index).getByRole('button', { name: `Open ${first}`, exact: true })
+		payloadTable(page).locator('tbody tr').nth(index).getByRole('button', { name: `Open ${first}`, exact: true })
 	).toBeFocused();
+});
+
+// The three states with the most on them: the console after a replay with a pasted payload and
+// every details open, the Reports page, and the console with a lead view open.
+const VIEWS = ['console', 'reports', 'lead'] as const;
+type View = (typeof VIEWS)[number];
+const SCHEMES = ['light', 'dark'] as const;
+
+async function show(page: Page, view: View) {
+	if (view === 'reports') {
+		await openReports(page);
+		return;
+	}
+	await replay(page);
+	await runPayload(page, formPayload('mine-9', 'visitor@newco.example'));
+	await expect(payloadTable(page).locator('tbody tr')).toHaveCount(241);
+	await page.evaluate(() => {
+		for (const details of document.querySelectorAll('details')) details.open = true;
+	});
+	if (view === 'lead') {
+		// A lead with an owner, rules that fired and other leads at its company.
+		const rows = await tableRows(page);
+		const index = rows.findIndex(
+			(row) => row.Company.includes('at this company') && row.Owner.includes(', ') && row.Score !== '0'
+		);
+		expect(index).toBeGreaterThanOrEqual(0);
+		await openRow(page, index, rows[index].Payload);
+	}
+}
+
+// A colour the page reports that is not a plain opaque rgb() counts as no contrast at all.
+function ratio(foreground: string, background: string): number {
+	const read = (text: string): Rgb | null => {
+		const parts = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(text);
+		return parts ? [Number(parts[1]), Number(parts[2]), Number(parts[3])] : null;
+	};
+	const [a, b] = [read(foreground), read(background)];
+	return a && b ? contrast(a, b) : 0;
+}
+
+test('meets contrast in light and dark themes', async ({ page }) => {
+	const lowest: Record<string, { ratio: number; what: string }> = {};
+	const lowestEdge: Record<string, number> = {};
+	for (const view of VIEWS) {
+		await show(page, view);
+		// Focus arrives by keyboard, so the focus outline is drawn.
+		await page.keyboard.press('Tab');
+		for (const scheme of SCHEMES) {
+			await page.emulateMedia({ colorScheme: scheme });
+			const seen = await page.evaluate(() => {
+				// The nearest ancestor-or-self that paints a background.
+				const behind = (start: Element | null): string => {
+					for (let node = start; node; node = node.parentElement) {
+						const colour = getComputedStyle(node).backgroundColor;
+						if (colour !== 'rgba(0, 0, 0, 0)') return colour;
+					}
+					return 'none';
+				};
+				const what = (element: Element) =>
+					`${element.tagName} ${(element.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 40)}`;
+				const all = [...document.body.querySelectorAll('*')].filter((element) =>
+					element.checkVisibility()
+				);
+				const focused = document.activeElement!;
+				const outline = getComputedStyle(focused);
+				return {
+					body: getComputedStyle(document.body).backgroundColor,
+					// Every element that holds text of its own, and every field.
+					text: all
+						.filter(
+							(element) =>
+								element.matches('input, textarea') ||
+								[...element.childNodes].some(
+									(node) => node.nodeType === 3 && (node.textContent ?? '').trim() !== ''
+								)
+						)
+						.map((element) => ({
+							what: what(element),
+							color: getComputedStyle(element).color,
+							background: behind(element)
+						})),
+					controls: all
+						.filter((element) => element.matches('button, input, textarea, summary'))
+						.map((element) => {
+							const style = getComputedStyle(element);
+							return {
+								what: what(element),
+								tag: element.tagName,
+								bordered: style.borderTopStyle !== 'none' && parseFloat(style.borderTopWidth) >= 1,
+								border: style.borderTopColor,
+								color: style.color,
+								around: behind(element.parentElement)
+							};
+						}),
+					outline: {
+						what: what(focused),
+						style: outline.outlineStyle,
+						color: outline.outlineColor,
+						own: behind(focused),
+						around: behind(focused.parentElement)
+					}
+				};
+			});
+			const where = `${view}, ${scheme}`;
+			expect(seen.body, where).toBe(scheme === 'dark' ? 'rgb(18, 18, 18)' : 'rgb(255, 255, 255)');
+			expect(seen.text.length, where).toBeGreaterThan(20);
+			const measured = seen.text.map((entry) => ({ ...entry, ratio: ratio(entry.color, entry.background) }));
+			expect(measured.filter((entry) => entry.ratio < 4.5), where).toEqual([]);
+
+			// A control is told from what is around it by its border; a summary has none and is
+			// told by its text and marker, which take the text colour.
+			// The Reports page has links only.
+			expect(seen.controls.length, where).toBeGreaterThan(view === 'reports' ? -1 : 0);
+			const edges = seen.controls.map((entry) => ({
+				...entry,
+				ratio: ratio(entry.bordered ? entry.border : entry.color, entry.around)
+			}));
+			expect(edges.filter((entry) => entry.ratio < 3), where).toEqual([]);
+			expect(edges.filter((entry) => entry.tag !== 'SUMMARY' && !entry.bordered), where).toEqual([]);
+
+			expect(seen.outline.style, `${where}: ${seen.outline.what}`).toBe('solid');
+			expect(ratio(seen.outline.color, seen.body), where).toBeGreaterThanOrEqual(3);
+			expect(ratio(seen.outline.color, seen.outline.own), where).toBeGreaterThanOrEqual(3);
+			expect(ratio(seen.outline.color, seen.outline.around), where).toBeGreaterThanOrEqual(3);
+
+			lowestEdge[scheme] = Math.min(
+				lowestEdge[scheme] ?? 22,
+				ratio(seen.outline.color, seen.outline.own),
+				ratio(seen.outline.color, seen.outline.around),
+				...edges.map((entry) => entry.ratio)
+			);
+			for (const entry of measured) {
+				if (entry.ratio < (lowest[scheme]?.ratio ?? 22)) lowest[scheme] = entry;
+			}
+		}
+		await page.emulateMedia({ colorScheme: null });
+	}
+	// Shown in the test report: the lowest text contrast found on the rendered pages.
+	const description = SCHEMES.map(
+		(scheme) =>
+			`${scheme} ${lowest[scheme].ratio.toFixed(2)} (${lowest[scheme].what}), control edges and focus outline ${lowestEdge[scheme].toFixed(2)}`
+	).join('; ');
+	test.info().annotations.push({ type: 'lowest text contrast', description });
+	console.log(`lowest text contrast: ${description}`);
+});
+
+test('has landmarks, one heading and a name for every control', async ({ page }) => {
+	const titles: string[] = [];
+	for (const view of VIEWS) {
+		await show(page, view);
+		await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+		titles.push(await page.title());
+		await expect(page.locator('main')).toHaveCount(1);
+		await expect(page.locator('nav')).toHaveCount(1);
+		await expect(page.getByRole('navigation', { name: 'Pages' })).toHaveCount(1);
+		await expect(page.locator('h1')).toHaveCount(1);
+		const found = await page.evaluate(() => {
+			const text = (ids: string | null) =>
+				(ids ?? '')
+					.split(/\s+/)
+					.map((id) => document.getElementById(id)?.textContent ?? '')
+					.join(' ');
+			return {
+				levels: [...document.querySelectorAll('h1, h2, h3, h4, h5, h6')].map((heading) =>
+					Number(heading.tagName.slice(1))
+				),
+				controls: document.querySelectorAll('button, input, textarea, select, summary, a').length,
+				unnamed: [...document.querySelectorAll('button, input, textarea, select, summary, a, [role="region"]')]
+					.filter((element) => {
+						const labels =
+							'labels' in element
+								? [...((element as HTMLInputElement).labels ?? [])].map((label) => label.textContent).join(' ')
+								: '';
+						const name =
+							element.getAttribute('aria-label') ??
+							(text(element.getAttribute('aria-labelledby')).trim() ||
+								labels.trim() ||
+								(element.matches('input, textarea, select, [role="region"]') ? '' : element.textContent));
+						return (name ?? '').trim() === '';
+					})
+					.map((element) => element.outerHTML.slice(0, 80))
+			};
+		});
+		// At least the skip link and the two page links.
+		expect(found.controls, view).toBeGreaterThanOrEqual(3);
+		expect(found.unnamed, view).toEqual([]);
+		expect(found.levels[0], view).toBe(1);
+		found.levels.forEach((level, index) => {
+			if (index > 0) expect(level, view).toBeLessThanOrEqual(found.levels[index - 1] + 1);
+		});
+	}
+	expect(titles.every((title) => title.trim() !== '')).toBe(true);
+	expect(new Set(titles).size).toBe(2);
+
+	// The skip link is the first stop on both pages and moves focus to the main landmark.
+	for (const path of ['./', './reports']) {
+		await page.goto(path);
+		await page.locator('[data-ready]').waitFor();
+		await page.keyboard.press('Tab');
+		const skip = page.getByRole('link', { name: 'Skip to main content' });
+		await expect(skip).toBeFocused();
+		expect(
+			await page.evaluate(
+				() =>
+					document.querySelector('a[href], button, input, textarea, select, summary, [tabindex="0"]') ===
+					document.activeElement
+			)
+		).toBe(true);
+		await page.keyboard.press('Enter');
+		await expect(page.locator('main')).toBeFocused();
+	}
+});
+
+test('gives every table a caption and header cells', async ({ page }) => {
+	const counts: Record<string, number> = {};
+	for (const view of VIEWS) {
+		await show(page, view);
+		const tables = await page.evaluate(() =>
+			[...document.querySelectorAll('table')]
+				.filter((table) => table.checkVisibility())
+				.map((table) => {
+					const body = [...table.querySelectorAll('tbody tr')];
+					return {
+						caption: (table.querySelector('caption')?.textContent ?? '').trim(),
+						inDialog: table.closest('dialog') !== null,
+						head: [...table.querySelectorAll('thead tr > *')].map(
+							(cell) => `${cell.tagName} ${cell.getAttribute('scope')}`
+						),
+						rows: body.length,
+						emptyRows: body.filter((row) => row.children.length === 0).length,
+						rowHeaders: body.filter((row) => row.querySelectorAll('th[scope="row"]').length === 1).length,
+						roles: table.querySelectorAll('[role]').length + (table.hasAttribute('role') ? 1 : 0)
+					};
+				})
+		);
+		counts[view] = tables.length;
+		for (const table of tables) {
+			const where = `${view}: ${table.caption}`;
+			expect(table.caption, where).not.toBe('');
+			expect(table.head.length, where).toBeGreaterThan(1);
+			expect(table.head.every((cell) => cell === 'TH col'), where).toBe(true);
+			expect(table.rows, where).toBeGreaterThan(0);
+			expect(table.emptyRows, where).toBe(0);
+			expect(table.roles, where).toBe(0);
+			// Every table but the long payload table names each row by its first cell.
+			if (table.caption !== 'Every payload in the batch, in order') {
+				expect(table.rowHeaders, where).toBe(table.rows);
+			}
+		}
+		expect(new Set(tables.map((table) => table.caption)).size, view).toBe(tables.length);
+	}
+	// Console: payloads, fields by source, scoring rules. Reports: six. The lead view adds two.
+	expect(counts).toEqual({ console: 3, reports: 6, lead: 5 });
+});
+
+test('puts text beside everything colour shows', async ({ page }) => {
+	// The seven tokens of each theme, as the browser reports colours.
+	const [light, dark] = readFileSync('src/lib/ui/theme.css', 'utf8')
+		.split('@media (prefers-color-scheme: dark)')
+		.map((part) =>
+			[...part.matchAll(/--[a-z-]+:\s*(#[0-9a-f]{6});/g)].map((match) => `rgb(${hexToRgb(match[1]).join(', ')})`)
+		);
+	expect(light).toHaveLength(7);
+	expect(dark).toHaveLength(7);
+	for (const view of VIEWS) {
+		await show(page, view);
+		for (const scheme of SCHEMES) {
+			await page.emulateMedia({ colorScheme: scheme });
+			const allowed = [...(scheme === 'light' ? light : dark), 'rgba(0, 0, 0, 0)'];
+			const used = await page.evaluate(() => {
+				const colours = new Map<string, string>();
+				for (const element of [document.body, ...document.body.querySelectorAll('*')]) {
+					if (!element.checkVisibility()) continue;
+					const style = getComputedStyle(element);
+					for (const colour of [style.color, style.backgroundColor]) {
+						if (!colours.has(colour)) colours.set(colour, element.outerHTML.slice(0, 60));
+					}
+				}
+				return [...colours];
+			});
+			// No colour outside the theme, so no state or meaning can be shown by a colour of its own.
+			expect(used.filter(([colour]) => !allowed.includes(colour)), `${view}, ${scheme}`).toEqual([]);
+			expect(used.length, `${view}, ${scheme}`).toBeGreaterThanOrEqual(3);
+		}
+		await page.emulateMedia({ colorScheme: null });
+	}
+	// What the table tells is told in words: outcome, MQL and the Unassigned queue are text.
+	await show(page, 'console');
+	const rows = await tableRows(page);
+	expect(rows.every((row) => ['Lead', 'Merged', 'Rejected'].includes(row.Outcome))).toBe(true);
+	expect(rows.some((row) => row.Score.endsWith('(MQL)'))).toBe(true);
+	expect(rows.some((row) => row.Owner === 'Unassigned')).toBe(true);
+});
+
+// Presses Tab once for each visible focusable element after the focused one inside this root,
+// and expects focus to visit them in document order, each with a visible focus indicator.
+async function followsOrder(page: Page, root: string, where: string) {
+	const count = await page.evaluate((selector) => {
+		const stops = [
+			...document
+				.querySelector(selector)!
+				.querySelectorAll('a[href], button, input, textarea, select, summary, [tabindex="0"]')
+		].filter((element) => element.checkVisibility());
+		stops.forEach((element, index) => element.setAttribute('data-stop', String(index)));
+		return stops.length;
+	}, root);
+	expect(count, where).toBeGreaterThan(0);
+	const start = await page.evaluate(() => Number(document.activeElement?.getAttribute('data-stop') ?? -1));
+	const visited: number[] = [];
+	for (let stop = start + 1; stop < count; stop++) {
+		await page.keyboard.press('Tab');
+		const at = await page.evaluate(() => {
+			const active = document.activeElement ?? document.body;
+			const style = getComputedStyle(active);
+			return {
+				html: active.outerHTML.slice(0, 80),
+				stop: Number(active.getAttribute('data-stop') ?? -1),
+				outline: style.outlineStyle,
+				width: parseFloat(style.outlineWidth)
+			};
+		});
+		visited.push(at.stop);
+		expect(at.outline, `${where}, stop ${stop}: ${at.html}`).not.toBe('none');
+		expect(at.width, `${where}, stop ${stop}`).toBeGreaterThanOrEqual(2);
+	}
+	expect(visited, where).toEqual(Array.from({ length: count - start - 1 }, (_, index) => start + 1 + index));
+	return count;
+}
+
+test('follows reading order with the keyboard on both pages', async ({ page }) => {
+	await page.goto('./');
+	await page.locator('button[data-ready]').waitFor();
+	// Skip link, two page links, Replay batch, two summaries, the paste box and its two buttons,
+	// and the region the payload table scrolls in.
+	expect(await followsOrder(page, 'body', 'console before a replay')).toBe(10);
+
+	await openReports(page);
+	expect(await followsOrder(page, 'body', 'reports')).toBeGreaterThanOrEqual(3);
+
+	await show(page, 'lead');
+	expect(await followsOrder(page, 'dialog', 'lead view')).toBeGreaterThanOrEqual(2);
+
+	// The whole console after a replay, with everything open, from the top of a fresh page.
+	await show(page, 'console');
+	await page.getByRole('link', { name: 'Skip to main content' }).focus();
+	// 217 rows have an Open button: 186 leads, 30 merged payloads and the pasted one.
+	expect(await followsOrder(page, 'body', 'console after a replay')).toBeGreaterThan(217);
+});
+
+test('reflows at 320 pixels without sideways scrolling', async ({ page }) => {
+	await page.setViewportSize({ width: 320, height: 800 });
+	for (const view of VIEWS) {
+		await show(page, view);
+		const found = await page.evaluate(() => {
+			const visible = [...document.body.querySelectorAll('*')].filter((element) =>
+				element.checkVisibility()
+			) as HTMLElement[];
+			const dialog = document.querySelector('dialog[open]');
+			return {
+				width: document.documentElement.scrollWidth,
+				dialog: dialog ? [dialog.scrollWidth, dialog.clientWidth] : null,
+				// A table wider than the space it is given must sit in a named, focusable region.
+				wide: visible
+					.filter((element) => element.matches('table'))
+					.filter((table) => table.offsetWidth > (table.parentElement?.clientWidth ?? 0))
+					.map((table) => {
+						const region = table.parentElement!;
+						const caption = table.querySelector('caption');
+						return {
+							caption: (caption?.textContent ?? '').trim(),
+							region:
+								region.getAttribute('role') === 'region' &&
+								region.getAttribute('tabindex') === '0' &&
+								caption !== null &&
+								caption.id !== '' &&
+								region.getAttribute('aria-labelledby') === caption.id,
+							scrolls: getComputedStyle(region).overflowX === 'auto'
+						};
+					}),
+				short: visible
+					.filter((element) => element.matches('button, input, textarea, summary, nav a'))
+					.map((element) => ({ element, box: element.getBoundingClientRect() }))
+					.filter(({ box }) => box.height < 24)
+					.map(({ element, box }) => `${element.outerHTML.slice(0, 60)} ${box.width}x${box.height}`),
+				// SvelteKit's route announcer is hidden from sight on purpose; nothing else may clip text.
+				clipped: visible
+					.filter((element) => element.id !== 'svelte-announcer')
+					.filter((element) => {
+						const style = getComputedStyle(element);
+						const clips = (value: string) => value === 'hidden' || value === 'clip';
+						return (
+							(clips(style.overflowX) && element.scrollWidth > element.clientWidth) ||
+							(clips(style.overflowY) && element.scrollHeight > element.clientHeight)
+						);
+					})
+					.map((element) => element.outerHTML.slice(0, 60))
+			};
+		});
+		// Soft, so one run lists everything that does not fit.
+		expect.soft(found.width, view).toBeLessThanOrEqual(320);
+		if (view === 'lead') {
+			expect(found.dialog).not.toBeNull();
+			expect.soft(found.dialog![0], 'lead view').toBeLessThanOrEqual(found.dialog![1]);
+		}
+		for (const table of found.wide) {
+			expect
+				.soft(table, `${view}: ${table.caption}`)
+				.toEqual({ caption: table.caption, region: true, scrolls: true });
+		}
+		expect.soft(found.short, view).toEqual([]);
+		expect.soft(found.clipped, view).toEqual([]);
+	}
+
+	// The widest table scrolls inside its own region with the arrow keys.
+	await show(page, 'console');
+	const region = page.getByRole('region', { name: 'Every payload in the batch, in order' });
+	await region.focus();
+	await expect(region).toBeFocused();
+	expect(await region.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+	await page.keyboard.press('ArrowRight');
+	await page.keyboard.press('ArrowRight');
+	await expect.poll(() => region.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
 });

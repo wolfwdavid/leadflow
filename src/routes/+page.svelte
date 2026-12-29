@@ -329,43 +329,48 @@
 	</p>
 {/if}
 
-<table>
-	<caption>Every payload in the batch, in order</caption>
-	<thead>
-		<tr>
-			<th scope="col">#</th>
-			<th scope="col">Payload</th>
-			<th scope="col">Source</th>
-			<th scope="col">Outcome</th>
-			<th scope="col">Company</th>
-			<th scope="col">Score</th>
-			<th scope="col">Owner</th>
-			<th scope="col">Lead</th>
-			<th scope="col">Detail</th>
-		</tr>
-	</thead>
-	<tbody>
-		{#each rows as row (row.payloadId)}
+<!-- Nine columns do not fit a narrow screen: the table scrolls inside this region, which the
+     keyboard can reach, and the page itself never scrolls sideways. -->
+<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+<div class="scroll" role="region" aria-labelledby="payloads-caption" tabindex="0">
+	<table>
+		<caption id="payloads-caption">Every payload in the batch, in order</caption>
+		<thead>
 			<tr>
-				<td>{row.index + 1}</td>
-				<td>{row.payloadId}</td>
-				<td>{SOURCE_LABEL[row.source as Source] ?? row.source}</td>
-				<td>{OUTCOME_LABEL[row.outcome]}</td>
-				<td class="detail">{company(row)}</td>
-				<td>{scoreText(row)}</td>
-				<td>{ownerText(row)}</td>
-				<td>
-					{#if row.leadId}
-						<button type="button" onclick={() => (selected = leads.get(row.leadId ?? '') ?? null)}>
-							Open {row.leadId}
-						</button>
-					{/if}
-				</td>
-				<td class="detail">{detail(row)}</td>
+				<th scope="col">#</th>
+				<th scope="col">Payload</th>
+				<th scope="col">Source</th>
+				<th scope="col">Outcome</th>
+				<th scope="col">Company</th>
+				<th scope="col">Score</th>
+				<th scope="col">Owner</th>
+				<th scope="col">Lead</th>
+				<th scope="col">Detail</th>
 			</tr>
-		{/each}
-	</tbody>
-</table>
+		</thead>
+		<tbody>
+			{#each rows as row (row.payloadId)}
+				<tr>
+					<td>{row.index + 1}</td>
+					<td>{row.payloadId}</td>
+					<td>{SOURCE_LABEL[row.source as Source] ?? row.source}</td>
+					<td>{OUTCOME_LABEL[row.outcome]}</td>
+					<td class="detail">{company(row)}</td>
+					<td>{scoreText(row)}</td>
+					<td>{ownerText(row)}</td>
+					<td>
+						{#if row.leadId}
+							<button type="button" onclick={() => (selected = leads.get(row.leadId ?? '') ?? null)}>
+								Open {row.leadId}
+							</button>
+						{/if}
+					</td>
+					<td class="detail">{detail(row)}</td>
+				</tr>
+			{/each}
+		</tbody>
+	</table>
+</div>
 
 <LeadDialog
 	lead={selected}
@@ -376,6 +381,10 @@
 <style>
 	button {
 		padding: 0.25rem 0.75rem;
+	}
+
+	.scroll {
+		overflow-x: auto;
 	}
 
 	table {
