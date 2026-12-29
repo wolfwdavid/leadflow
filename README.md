@@ -1,6 +1,6 @@
 # leadflow
 
-A browser-only demonstration of a lead pipeline: intake, de-duplication, enrichment, scoring and routing, run on invented data. It is not used in production and describes no real person or company. The pipeline is still being built. Today a visitor can replay a fixed batch of 240 invented payloads from four sources and see, for each one, whether intake accepted it as a lead or rejected it and why; de-duplication, enrichment, scoring and routing are not built yet.
+A browser-only demonstration of a lead pipeline: intake, de-duplication, enrichment, scoring and routing, run on invented data. It is not used in production and describes no real person or company. The pipeline is still being built. Today a visitor can replay a fixed batch of 240 invented payloads from four sources and see, for each one, whether intake accepted it as a lead, merged it into an earlier lead with the same email, or rejected it and why. Any lead opens to show which payload each field came from, the other leads at the same company, and every step with its input and output. Enrichment, scoring and routing are not built yet.
 
 Live: https://wolfwdavid.github.io/leadflow/
 

@@ -2,6 +2,7 @@
 	import { run } from '#lib/core/pipeline.ts';
 	import { SOURCE_LABEL, type Lead, type Row, type Source } from '#lib/core/types.ts';
 	import { payloads } from '#lib/data/batch.ts';
+	import LeadDialog from '#lib/ui/LeadDialog.svelte';
 	import { painted } from '#lib/ui/painted.ts';
 	import { statusText, type Status } from '#lib/ui/status.ts';
 
@@ -16,6 +17,7 @@
 	let status = $state.raw<Status>({ phase: 'idle', total: payloads.length });
 	let rows = $state.raw<Row[]>([]);
 	let leads = $state.raw(new Map<string, Lead>());
+	let selected = $state.raw<Lead | null>(null);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	// Set once the page is interactive, so nothing presses a button that cannot answer yet.
 	let button: HTMLButtonElement;
@@ -52,6 +54,7 @@
 		if (status.phase === 'running') return;
 		status = { phase: 'running', shown: 0, total: payloads.length };
 		rows = [];
+		selected = null;
 		await painted();
 		try {
 			const result = run(payloads);
@@ -115,6 +118,7 @@
 			<th scope="col">Source</th>
 			<th scope="col">Outcome</th>
 			<th scope="col">Company</th>
+			<th scope="col">Lead</th>
 			<th scope="col">Detail</th>
 		</tr>
 	</thead>
@@ -126,11 +130,20 @@
 				<td>{SOURCE_LABEL[row.source as Source] ?? row.source}</td>
 				<td>{OUTCOME_LABEL[row.outcome]}</td>
 				<td class="detail">{company(row)}</td>
+				<td>
+					{#if row.leadId}
+						<button type="button" onclick={() => (selected = leads.get(row.leadId ?? '') ?? null)}>
+							Open {row.leadId}
+						</button>
+					{/if}
+				</td>
 				<td class="detail">{detail(row)}</td>
 			</tr>
 		{/each}
 	</tbody>
 </table>
+
+<LeadDialog lead={selected} onclose={() => (selected = null)} />
 
 <style>
 	button {

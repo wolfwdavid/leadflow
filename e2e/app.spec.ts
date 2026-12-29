@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 let failedResponses: string[];
 let consoleErrors: string[];
@@ -197,4 +197,213 @@ test('replays without pacing when reduced motion is asked for', async ({ page })
 	await page.getByRole('button', { name: 'Replay batch', exact: true }).click();
 	await expect(page.getByRole('status')).toHaveText(FINISHED);
 	await expect(page.locator('tbody').getByRole('row')).toHaveCount(240);
+});
+
+// Opens the lead of the payload table's row at this position, and returns its dialog.
+async function openRow(page: Page, index: number, leadId: string) {
+	const row = page.locator('main > table > tbody > tr').nth(index);
+	await row.getByRole('button', { name: `Open ${leadId}`, exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	await expect(dialog).toBeVisible();
+	return dialog;
+}
+
+// Replays, then opens the lead that the first merged row was merged into.
+async function openFirstMerged(page: Page) {
+	await replay(page);
+	const rows = await tableRows(page);
+	const index = rows.findIndex((row) => row.Outcome === 'Merged');
+	const leadId = rows[index].Detail.slice(-4);
+	const dialog = await openRow(page, index, leadId);
+	return { dialog, rows, index, leadId, mergedId: rows[index].Payload };
+}
+
+// The payload ids on the dialog's "Payloads:" line, in the order shown.
+async function payloadIds(dialog: Locator): Promise<string[]> {
+	const line = await dialog.locator('p', { hasText: /^Payloads:/ }).innerText();
+	return line.match(/p\d{3}/g) ?? [];
+}
+
+test('opens a lead and shows where each field came from', async ({ page }) => {
+	const { dialog, rows, leadId, mergedId } = await openFirstMerged(page);
+	await expect(dialog).toHaveAccessibleName(`Lead ${leadId}`);
+	await expect(dialog.getByRole('heading', { level: 2 })).toHaveText(`Lead ${leadId}`);
+	const email = rows.find((row) => row.Payload === leadId)?.Detail ?? '';
+	expect(email).toMatch(/@[a-z]+\.example$/);
+	await expect(dialog).toContainText(email);
+
+	const fields = dialog.getByRole('table', { name: 'Fields and where they came from' });
+	await expect(fields.getByRole('columnheader')).toHaveText(['Field', 'Value', 'From payload']);
+	const cells = await fields
+		.locator('tbody tr')
+		.evaluateAll((all) =>
+			all.map((row) => [...row.children].map((cell) => (cell.textContent ?? '').trim()))
+		);
+	expect(cells.length).toBeGreaterThan(0);
+	const labels = ['Name', 'Company', 'Website', 'Job title', 'Country'];
+	expect(cells.map((row) => row[0])).toEqual(
+		labels.filter((label) => cells.some((row) => row[0] === label))
+	);
+	const ids = await payloadIds(dialog);
+	expect(ids[0]).toBe(leadId);
+	expect(ids).toContain(mergedId);
+	for (const [label, value, from] of cells) {
+		expect(value, label).not.toBe('');
+		expect(ids, label).toContain(from);
+	}
+	expect(new Set([...ids, ...cells.map((row) => row[2])]).size).toBeGreaterThanOrEqual(2);
+	await expect(dialog).toContainText(
+		`Each field is taken by source in this order: ${PRECEDENCE}; between two payloads from the same source the earlier one wins.`
+	);
+});
+
+test('shows every step in order with input and output', async ({ page }) => {
+	const { dialog, leadId } = await openFirstMerged(page);
+	const ids = await payloadIds(dialog);
+	expect(ids.length).toBeGreaterThanOrEqual(2);
+	const items = dialog.getByRole('list', { name: 'Timeline' }).locator('> li');
+	const steps = await items.evaluateAll((all) =>
+		all.map((item) => ({
+			heading: item.querySelector('h4')?.textContent?.replace(/\s+/g, ' ').trim() ?? '',
+			terms: [...item.querySelectorAll('dt')].map((term) => term.textContent?.trim() ?? ''),
+			values: [...item.querySelectorAll('dd pre')].map((value) => value.textContent ?? '')
+		}))
+	);
+	expect(steps.map((step) => step.heading)).toEqual([
+		...ids.flatMap((id) => [`Intake ${id}`, `Match by email ${id}`]),
+		'Merge fields',
+		'Company'
+	]);
+	for (const step of steps) {
+		expect(step.terms, step.heading).toEqual(['Input', 'Output']);
+		expect(step.values, step.heading).toHaveLength(2);
+		for (const value of step.values) {
+			expect(value.trim(), step.heading).not.toBe('');
+			expect(() => JSON.parse(value) as unknown, step.heading).not.toThrow();
+		}
+	}
+	expect(JSON.parse(steps[0].values[0])).toMatchObject({ id: leadId });
+	expect(steps[1].values[1]).toContain('new lead');
+	expect(steps[3].values[1]).toContain(`merged into ${leadId}`);
+});
+
+test('shows leads at the same company without merging them', async ({ page }) => {
+	await replay(page);
+	const rows = await tableRows(page);
+	const index = rows.findIndex((row) => row.Company.includes('at this company'));
+	const { Payload: leadId, Company: company } = rows[index];
+	const [domain] = company.split(' ');
+	const dialog = await openRow(page, index, leadId);
+	await expect(dialog.getByRole('heading', { level: 3, name: 'Same company' })).toBeVisible();
+	await expect(dialog).toContainText(domain);
+	const others = await dialog.getByRole('list', { name: 'Same company' }).locator('> li').allInnerTexts();
+	expect(others).toHaveLength(Number(/\((\d+) other/.exec(company)?.[1]));
+	expect(others).not.toContain(leadId);
+	for (const id of others) {
+		const row = rows.find((candidate) => candidate.Payload === id);
+		expect(row?.Outcome, id).toBe('Lead');
+		expect(row?.Company.split(' ')[0], id).toBe(domain);
+	}
+	await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+	await expect(dialog).toBeHidden();
+
+	// A lead that is alone at its company says so.
+	const alone = rows.findIndex((row) => /^[a-z]+\.example$/.test(row.Company));
+	expect(alone).toBeGreaterThanOrEqual(0);
+	const single = await openRow(page, alone, rows[alone].Payload);
+	await expect(single).toContainText('No other lead in this batch has this company domain.');
+	await expect(single.getByRole('list', { name: 'Same company' })).toHaveCount(0);
+});
+
+test('works with the keyboard alone and keeps focus', async ({ page }) => {
+	await page.goto('./');
+	await page.locator('button[data-ready]').waitFor();
+	const status = page.getByRole('status');
+	const replayButton = page.getByRole('button', { name: 'Replay batch', exact: true });
+	const dialog = page.getByRole('dialog');
+	const close = dialog.getByRole('button', { name: 'Close', exact: true });
+	// The focused element, wherever it is, shows a focus indicator at least 2 pixels wide.
+	const focusIsVisible = async (stop: string) => {
+		const outline = await page.evaluate(() => {
+			const style = getComputedStyle(document.activeElement ?? document.body);
+			return { style: style.outlineStyle, width: parseFloat(style.outlineWidth) };
+		});
+		expect(outline.style, stop).not.toBe('none');
+		expect(outline.width, stop).toBeGreaterThanOrEqual(2);
+	};
+
+	await page.keyboard.press('Tab');
+	await expect(page.getByRole('link', { name: 'Skip to main content' })).toBeFocused();
+	await focusIsVisible('skip link');
+	await page.keyboard.press('Tab');
+	await expect(replayButton).toBeFocused();
+	await focusIsVisible('replay button');
+
+	await page.keyboard.press('Enter');
+	await expect(status).toContainText('Replaying');
+	await expect(replayButton).toBeFocused();
+	await expect(status).toHaveText(FINISHED);
+	await expect(replayButton).toBeFocused();
+	await focusIsVisible('replay button after the replay');
+
+	await page.keyboard.press('Tab');
+	const open = page.locator('main > table > tbody > tr').first().getByRole('button');
+	await expect(open).toHaveText('Open p001');
+	await expect(open).toBeFocused();
+	await focusIsVisible('open button');
+
+	await page.keyboard.press('Enter');
+	await expect(dialog).toBeVisible();
+	await expect(dialog).toHaveAccessibleName('Lead p001');
+	await expect(dialog.locator(':focus')).toHaveCount(1);
+	await focusIsVisible('inside the dialog');
+	await page.keyboard.press('Escape');
+	await expect(dialog).toBeHidden();
+	await expect(open).toBeFocused();
+	await focusIsVisible('open button after Escape');
+
+	await page.keyboard.press('Enter');
+	await expect(dialog).toBeVisible();
+	// Shift+Tab from the dialog's one control may go to the browser's own controls, as with any
+	// modal dialog, but never to the page behind it.
+	await page.keyboard.press('Shift+Tab');
+	const behind = await page.evaluate(() => {
+		const active = document.activeElement;
+		return active !== null && active !== document.body && !active.closest('dialog');
+	});
+	expect(behind).toBe(false);
+	for (let presses = 0; presses < 5; presses++) {
+		if (await close.evaluate((element) => element === document.activeElement)) break;
+		await page.keyboard.press('Tab');
+	}
+	await expect(close).toBeFocused();
+	await focusIsVisible('close button');
+	await page.keyboard.press('Enter');
+	await expect(dialog).toBeHidden();
+	await expect(open).toBeFocused();
+	await focusIsVisible('open button after Close');
+
+	await page.keyboard.press('Shift+Tab');
+	await expect(replayButton).toBeFocused();
+	await page.keyboard.press('Enter');
+	await expect(status).toContainText('Replaying');
+	await expect(replayButton).toBeFocused();
+	await expect(status).toHaveText(FINISHED);
+	await expect(replayButton).toBeFocused();
+	await focusIsVisible('replay button after the second replay');
+});
+
+test('gives the same timelines on every replay', async ({ page }) => {
+	const { dialog, index, leadId } = await openFirstMerged(page);
+	const first = await dialog.innerText();
+	expect(first).toContain('Timeline');
+	expect(first).toContain(`merged into ${leadId}`);
+	await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+	await expect(dialog).toBeHidden();
+
+	await page.getByRole('button', { name: 'Replay batch', exact: true }).click();
+	await expect(page.getByRole('status')).toContainText('Replaying');
+	await expect(page.getByRole('status')).toHaveText(FINISHED);
+	const again = await openRow(page, index, leadId);
+	expect(await again.innerText()).toBe(first);
 });
