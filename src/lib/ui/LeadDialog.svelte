@@ -34,10 +34,20 @@
 	});
 </script>
 
-<dialog bind:this={dialog} aria-labelledby="lead-title" {onclose}>
+<!-- The browser sends `close` a frame after the dialog has closed. Escape and the Close button
+     tell the page at once, so an Open pressed inside that frame is not lost, and a late `close`
+     for a dialog that has been opened again is ignored. -->
+<dialog
+	bind:this={dialog}
+	aria-labelledby="lead-title"
+	oncancel={onclose}
+	onclose={() => {
+		if (!dialog.open) onclose();
+	}}
+>
 	{#if lead}
 		<h2 id="lead-title">Lead {lead.id}</h2>
-		<form method="dialog">
+		<form method="dialog" onsubmit={onclose}>
 			<button>Close</button>
 		</form>
 
