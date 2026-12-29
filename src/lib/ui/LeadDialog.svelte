@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { TEAMS } from '#lib/core/route.ts';
 	import { FIELD_NAMES, SOURCE_LABEL, type FieldName, type Lead } from '#lib/core/types.ts';
 
 	let { lead, onclose }: { lead: Lead | null; onclose: () => void } = $props();
@@ -14,8 +15,14 @@
 		intake: 'Intake',
 		match: 'Match by email',
 		merge: 'Merge fields',
-		company: 'Company'
+		company: 'Company',
+		enrich: 'Enrichment',
+		score: 'Score',
+		route: 'Routing'
 	};
+	const REGION_LABEL = { amer: 'Americas', emea: 'EMEA', apac: 'APAC' };
+
+	const team = $derived(TEAMS.find((candidate) => candidate.id === lead?.routing.team));
 
 	let dialog: HTMLDialogElement;
 
@@ -80,6 +87,69 @@
 			</ul>
 		{:else}
 			<p>No other lead in this batch has this company domain.</p>
+		{/if}
+
+		<h3>Enrichment</h3>
+		{#if lead.enrichment.hit}
+			<ul>
+				<li>Company: {lead.enrichment.company}</li>
+				<li>Employees: {lead.enrichment.employees}</li>
+				<li>Industry: {lead.enrichment.industry}</li>
+				<li>Country: {lead.enrichment.country}</li>
+				<li>
+					Region: {lead.enrichment.region ? REGION_LABEL[lead.enrichment.region] : 'unknown'}
+				</li>
+			</ul>
+		{:else}
+			<p>
+				No record for {lead.domain} in the company table. The lead carries on without company size
+				or industry.
+			</p>
+		{/if}
+
+		<h3>Score</h3>
+		<p>
+			Fit {lead.score.fit}, intent {lead.score.intent}, total {lead.score.total}. A lead is a
+			marketing-qualified lead at {lead.score.threshold} or more: this one {lead.score.mql
+				? 'is'
+				: 'is not'}.
+		</p>
+		{#if lead.score.fired.length > 0}
+			<table>
+				<caption>Scoring rules that fired</caption>
+				<thead>
+					<tr>
+						<th scope="col">Rule</th>
+						<th scope="col">Kind</th>
+						<th scope="col">Fired on</th>
+						<th scope="col">Points</th>
+					</tr>
+				</thead>
+				<tbody>
+					{#each lead.score.fired as rule (rule.id)}
+						<tr>
+							<th scope="row">{rule.label}</th>
+							<td>{rule.kind === 'fit' ? 'Fit' : 'Intent'}</td>
+							<td>{rule.value}</td>
+							<td>{rule.points}</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		{:else}
+			<p>No scoring rule fired.</p>
+		{/if}
+
+		<h3>Owner</h3>
+		{#if lead.routing.team === 'unassigned'}
+			<p data-owner>Unassigned: {lead.routing.reason}. No owner is given by default.</p>
+		{:else}
+			<p data-owner>
+				Owner: {lead.routing.owner}, {team?.label}. {lead.routing.rule}. The team had been given
+				{lead.routing.assignedBefore}
+				{lead.routing.assignedBefore === 1 ? 'lead' : 'leads'} before this one. Its owners take turns
+				in this order: {team?.owners.join(', ')}.
+			</p>
 		{/if}
 
 		<h3 id="lead-timeline">Timeline</h3>

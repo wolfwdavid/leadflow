@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { run } from '#lib/core/pipeline.ts';
+	import { TEAMS } from '#lib/core/route.ts';
 	import { SOURCE_LABEL, type Lead, type Row, type Source } from '#lib/core/types.ts';
 	import { payloads } from '#lib/data/batch.ts';
 	import { companyTable } from '#lib/data/company-table.ts';
@@ -36,6 +37,21 @@
 		const others = lead.sameCompany.length;
 		if (others === 0) return lead.domain;
 		return `${lead.domain} (${others} other ${others === 1 ? 'lead' : 'leads'} at this company)`;
+	}
+
+	// A lead's total score, marked when it is a marketing-qualified lead; empty for other rows.
+	function scoreText(row: Row): string {
+		const lead = row.outcome === 'lead' ? leads.get(row.payloadId) : undefined;
+		if (!lead) return '';
+		return `${lead.score.total}${lead.score.mql ? ' (MQL)' : ''}`;
+	}
+
+	// A lead's owner and team, or the Unassigned queue; empty for other rows.
+	function ownerText(row: Row): string {
+		const routing = row.outcome === 'lead' ? leads.get(row.payloadId)?.routing : undefined;
+		if (!routing) return '';
+		if (routing.team === 'unassigned') return 'Unassigned';
+		return `${routing.owner}, ${TEAMS.find((team) => team.id === routing.team)?.label}`;
 	}
 
 	function detail(row: Row): string {
@@ -110,6 +126,19 @@
 	the email when no website is given) are shown as the same company and are not merged.
 </p>
 
+<p>
+	Each lead is looked up by company domain in a bundled company table, scored, and routed to a team
+	by segment and territory. Segment is by company size: under 100 employees is SMB, 100 to 999 is
+	mid-market, 1,000 or more is enterprise. Territory is by country: US, CA and BR are Americas; GB,
+	DE, FR, JP, AU and SG are EMEA and APAC. The lead's own country is used when it gives one,
+	otherwise the company table's. Inside a team the owners take turns, in batch order. A lead whose
+	company size or country is unknown goes to the Unassigned queue with the reason; no one is given
+	it by default. A lead is a marketing-qualified lead (MQL) when its fit score plus its intent score
+	is 50 or more. The bundled company table is deliberately incomplete and partly out of date: one
+	company in eight is absent, one in eight has an old employee count, one in eight has an old
+	country.
+</p>
+
 <table>
 	<caption>Every payload in the batch, in order</caption>
 	<thead>
@@ -119,6 +148,8 @@
 			<th scope="col">Source</th>
 			<th scope="col">Outcome</th>
 			<th scope="col">Company</th>
+			<th scope="col">Score</th>
+			<th scope="col">Owner</th>
 			<th scope="col">Lead</th>
 			<th scope="col">Detail</th>
 		</tr>
@@ -131,6 +162,8 @@
 				<td>{SOURCE_LABEL[row.source as Source] ?? row.source}</td>
 				<td>{OUTCOME_LABEL[row.outcome]}</td>
 				<td class="detail">{company(row)}</td>
+				<td>{scoreText(row)}</td>
+				<td>{ownerText(row)}</td>
 				<td>
 					{#if row.leadId}
 						<button type="button" onclick={() => (selected = leads.get(row.leadId ?? '') ?? null)}>

@@ -272,7 +272,10 @@ test('shows every step in order with input and output', async ({ page }) => {
 	expect(steps.map((step) => step.heading)).toEqual([
 		...ids.flatMap((id) => [`Intake ${id}`, `Match by email ${id}`]),
 		'Merge fields',
-		'Company'
+		'Company',
+		'Enrichment',
+		'Score',
+		'Routing'
 	]);
 	for (const step of steps) {
 		expect(step.terms, step.heading).toEqual(['Input', 'Output']);
@@ -443,4 +446,79 @@ test('shows enrichment, score and owner for a lead', async ({ page }) => {
 	expect(TEAM_LABELS).toContain(team);
 	expect(owner).toMatch(/^[A-Z][a-z]+ [A-Z]\.$/);
 	await expect(dialog).toContainText(`Owner: ${owner}, ${team}.`);
+});
+
+test('shows the rules that fired and the round-robin turn', async ({ page }) => {
+	const { dialog, row } = await openFirstOwned(page);
+	const [owner, team] = row.Owner.split(', ');
+	const cells = await dialog
+		.getByRole('table', { name: 'Scoring rules that fired' })
+		.locator('tbody tr')
+		.evaluateAll((all) =>
+			all.map((line) => [...line.children].map((cell) => (cell.textContent ?? '').trim()))
+		);
+	expect(cells.length).toBeGreaterThan(0);
+	for (const [rule, kind, firedOn, points] of cells) {
+		expect(rule).not.toBe('');
+		expect(['Fit', 'Intent']).toContain(kind);
+		expect(firedOn, rule).not.toBe('');
+		expect(points, rule).toMatch(/^\d+$/);
+	}
+	const sum = (kind: string) =>
+		cells.filter((line) => line[1] === kind).reduce((all, line) => all + Number(line[3]), 0);
+	const total = sum('Fit') + sum('Intent');
+	expect(row.Score).toBe(`${total}${total >= 50 ? ' (MQL)' : ''}`);
+	await expect(dialog).toContainText(
+		`Fit ${sum('Fit')}, intent ${sum('Intent')}, total ${total}. A lead is a marketing-qualified lead at 50 or more: this one ${total >= 50 ? 'is' : 'is not'}.`
+	);
+
+	const text = (await dialog.locator('p[data-owner]').innerText()).replace(/\s+/g, ' ');
+	expect(text).toMatch(
+		new RegExp(
+			`^Owner: ${owner.replace('.', '\\.')}, ${team}\\. ${team}: .+ employees \\(\\d+\\); country [A-Z]{2}, from the (lead|company table)\\. The team had been given (\\d+) leads? before this one\\. Its owners take turns in this order: (.+)\\.$`
+		)
+	);
+	// The first lead a team is given goes to the first of its owners.
+	// The turn shown gives this owner: the count before this lead, modulo the owners in order.
+	const [, before, owners] = /given (\d+) leads? .+ order: (.+)\.$/.exec(text) ?? [];
+	const names = (owners ?? '').split(', ');
+	expect([2, 3]).toContain(names.length);
+	expect(names[Number(before) % names.length]).toBe(owner);
+});
+
+test('puts a lead with no company record in the unassigned queue with the reason', async ({ page }) => {
+	await replay(page);
+	const rows = await tableRows(page);
+	const index = rows.findIndex((row) => row.Owner === 'Unassigned');
+	expect(index).toBeGreaterThanOrEqual(0);
+	expect(rows[index].Outcome).toBe('Lead');
+	const dialog = await openRow(page, index, rows[index].Payload);
+	const steps = await dialog
+		.getByRole('list', { name: 'Timeline' })
+		.locator('> li')
+		.evaluateAll((all) =>
+			all.map((item) => ({
+				heading: item.querySelector('h4')?.textContent?.replace(/\s+/g, ' ').trim() ?? '',
+				output: item.querySelectorAll('dd pre')[1]?.textContent ?? ''
+			}))
+		);
+	expect(steps.slice(-3).map((step) => step.heading)).toEqual(['Enrichment', 'Score', 'Routing']);
+	expect(steps.at(-3)?.output).toContain('no record for');
+	const owner = dialog.locator('p[data-owner]');
+	await expect(owner).toContainText('Unassigned');
+	await expect(owner).toContainText('company size is unknown');
+	await expect(owner).toContainText('No owner is given by default.');
+	await expect(dialog).toContainText('The lead carries on without company size or industry.');
+});
+
+test('gives the same owners on every replay', async ({ page }) => {
+	await replay(page);
+	const first = (await tableRows(page)).map((row) => row.Owner);
+	expect(first).toHaveLength(240);
+	expect(first.some((owner) => owner === 'Unassigned')).toBe(true);
+	expect(first.some((owner) => owner.includes(', '))).toBe(true);
+	await page.getByRole('button', { name: 'Replay batch', exact: true }).click();
+	await expect(page.getByRole('status')).toContainText('Replaying');
+	await expect(page.getByRole('status')).toHaveText(FINISHED);
+	expect((await tableRows(page)).map((row) => row.Owner)).toEqual(first);
 });
