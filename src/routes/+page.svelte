@@ -367,7 +367,11 @@
 	</tbody>
 </table>
 
-<LeadDialog lead={selected} onclose={() => (selected = null)} />
+<LeadDialog
+	lead={selected}
+	onclose={() => (selected = null)}
+	onopen={(id) => (selected = leads.get(id) ?? selected)}
+/>
 
 <style>
 	button {

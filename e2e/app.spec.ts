@@ -299,7 +299,10 @@ test('shows leads at the same company without merging them', async ({ page }) =>
 	const dialog = await openRow(page, index, leadId);
 	await expect(dialog.getByRole('heading', { level: 3, name: 'Same company' })).toBeVisible();
 	await expect(dialog).toContainText(domain);
-	const others = await dialog.getByRole('list', { name: 'Same company' }).locator('> li').allInnerTexts();
+	// Each other lead is a button named for it.
+	const items = await dialog.getByRole('list', { name: 'Same company' }).locator('> li').allInnerTexts();
+	for (const item of items) expect(item.trim()).toMatch(/^Open \S+$/);
+	const others = items.map((item) => item.trim().slice('Open '.length));
 	expect(others).toHaveLength(Number(/\((\d+) other/.exec(company)?.[1]));
 	expect(others).not.toContain(leadId);
 	for (const id of others) {
@@ -1081,4 +1084,39 @@ test('refuses points that are not a whole number from 0 to 100', async ({ page }
 	await expect(threshold).toHaveValue('50');
 	await commit(threshold, '200');
 	await expect(threshold).toHaveValue('200');
+});
+
+test('opens a same-company lead from the lead view', async ({ page }) => {
+	await replay(page);
+	const rows = await tableRows(page);
+	const index = rows.findIndex((row) => row.Company.includes('at this company'));
+	const first = rows[index].Payload;
+	const dialog = await openRow(page, index, first);
+	const heading = dialog.getByRole('heading', { level: 2 });
+	const list = dialog.getByRole('list', { name: 'Same company' });
+	await expect(list.getByRole('button')).toHaveCount(await list.locator('> li').count());
+	const button = list.getByRole('button').first();
+	const other = (await button.innerText()).trim().slice('Open '.length);
+	expect(rows.find((row) => row.Payload === other)?.Outcome).toBe('Lead');
+
+	// By keyboard: the same dialog now shows the other lead, and focus is on its heading.
+	await button.focus();
+	await page.keyboard.press('Enter');
+	await expect(heading).toHaveText(`Lead ${other}`);
+	await expect(dialog).toBeVisible();
+	await expect(dialog).toHaveAccessibleName(`Lead ${other}`);
+	await expect(heading).toBeFocused();
+	await expect(list.getByRole('button', { name: `Open ${first}`, exact: true })).toHaveCount(1);
+	await expect(list.getByRole('button', { name: `Open ${other}`, exact: true })).toHaveCount(0);
+
+	// And back again, then Escape returns focus to the row button that first opened the dialog.
+	await list.getByRole('button', { name: `Open ${first}`, exact: true }).focus();
+	await page.keyboard.press('Enter');
+	await expect(heading).toHaveText(`Lead ${first}`);
+	await expect(heading).toBeFocused();
+	await page.keyboard.press('Escape');
+	await expect(dialog).toBeHidden();
+	await expect(
+		page.locator('main > table > tbody > tr').nth(index).getByRole('button', { name: `Open ${first}`, exact: true })
+	).toBeFocused();
 });

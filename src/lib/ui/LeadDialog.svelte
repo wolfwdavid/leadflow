@@ -2,7 +2,11 @@
 	import { TEAMS } from '#lib/core/route.ts';
 	import { FIELD_NAMES, SOURCE_LABEL, type FieldName, type Lead } from '#lib/core/types.ts';
 
-	let { lead, onclose }: { lead: Lead | null; onclose: () => void } = $props();
+	let {
+		lead,
+		onclose,
+		onopen
+	}: { lead: Lead | null; onclose: () => void; onopen: (id: string) => void } = $props();
 
 	const FIELD_LABEL: Record<FieldName, string> = {
 		name: 'Name',
@@ -25,12 +29,20 @@
 	const team = $derived(TEAMS.find((candidate) => candidate.id === lead?.routing.team));
 
 	let dialog: HTMLDialogElement;
+	let title = $state<HTMLHeadingElement>();
+	// The lead on show while the dialog is open.
+	let shown: string | null = null;
 
 	// The native modal dialog keeps focus inside, closes on Escape and returns focus to the
 	// button that opened it; none of that is written here.
 	$effect(() => {
 		if (lead && !dialog.open) dialog.showModal();
 		else if (!lead && dialog.open) dialog.close();
+		// Another lead opened from inside the dialog: the button that was pressed is gone, so focus
+		// goes to the heading and never falls back to the page. The dialog itself stays open, so
+		// closing it still returns focus to the button that first opened it.
+		if (lead && shown !== null && shown !== lead.id) title?.focus();
+		shown = lead?.id ?? null;
 	});
 </script>
 
@@ -46,7 +58,7 @@
 	}}
 >
 	{#if lead}
-		<h2 id="lead-title">Lead {lead.id}</h2>
+		<h2 id="lead-title" tabindex="-1" bind:this={title}>Lead {lead.id}</h2>
 		<form method="dialog" onsubmit={onclose}>
 			<button>Close</button>
 		</form>
@@ -92,7 +104,7 @@
 			<p>Other leads with this company domain, not merged with this one:</p>
 			<ul aria-labelledby="lead-company">
 				{#each lead.sameCompany as id (id)}
-					<li>{id}</li>
+					<li><button type="button" onclick={() => onopen(id)}>Open {id}</button></li>
 				{/each}
 			</ul>
 		{:else}
