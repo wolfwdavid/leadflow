@@ -246,7 +246,7 @@
 			A payload with no id, or with an id another payload already has, is shown under a new id
 			such as pasted-1.
 		</p>
-		<table>
+		<table class="wrap">
 			<caption>Fields each source accepts</caption>
 			<thead>
 				<tr>
@@ -404,7 +404,10 @@
 		vertical-align: top;
 	}
 
-	.detail {
+	/* Long field names break rather than push a table past a narrow screen, whatever the font. */
+	.detail,
+	.wrap th,
+	.wrap td {
 		overflow-wrap: anywhere;
 	}
 

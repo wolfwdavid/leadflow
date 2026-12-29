@@ -114,5 +114,7 @@
 		padding: 0.25rem 0.5rem;
 		text-align: left;
 		vertical-align: top;
+		/* A long rule label breaks rather than push the table past a narrow screen. */
+		overflow-wrap: anywhere;
 	}
 </style>
