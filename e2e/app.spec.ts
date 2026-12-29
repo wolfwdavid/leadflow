@@ -171,9 +171,8 @@ test('keeps focus on the button and repeats the same table', async ({ page }) =>
 	const status = page.getByRole('status');
 	const table = page.getByRole('table');
 
-	// The skip link comes first, then the button.
-	await page.keyboard.press('Tab');
-	await page.keyboard.press('Tab');
+	// The skip link comes first, then the two page links, then the button.
+	for (let presses = 0; presses < 4; presses++) await page.keyboard.press('Tab');
 	await expect(button).toBeFocused();
 	await page.keyboard.press('Enter');
 	await expect(status).toHaveText(FINISHED);
@@ -339,6 +338,11 @@ test('works with the keyboard alone and keeps focus', async ({ page }) => {
 	await page.keyboard.press('Tab');
 	await expect(page.getByRole('link', { name: 'Skip to main content' })).toBeFocused();
 	await focusIsVisible('skip link');
+	for (const name of ['Console', 'Reports']) {
+		await page.keyboard.press('Tab');
+		await expect(page.getByRole('link', { name, exact: true })).toBeFocused();
+		await focusIsVisible(`${name} link`);
+	}
 	await page.keyboard.press('Tab');
 	await expect(replayButton).toBeFocused();
 	await focusIsVisible('replay button');
@@ -574,4 +578,132 @@ test('shows the reports and matches the committed results file', async ({ page }
 		`Unassigned: ${routing.unassigned.count} of ${routing.unassigned.of} leads`
 	];
 	for (const sentence of sentences) await expect(main, sentence).toContainText(sentence);
+});
+
+const CAUSE_TEXT: Record<string, string> = {
+	'enrichment-miss': 'Company not in the enrichment table, so its size was unknown and no rule matched',
+	'no-rule-matched': 'No rule matched although the company was found',
+	'stale-size': 'Enrichment table had an out-of-date employee count',
+	'incomplete-payload': "Payload had no country and the enrichment table's country was out of date",
+	unexplained: 'Not explained by the causes above'
+};
+const TEAM_IDS = ['smb-amer', 'smb-intl', 'mid-amer', 'mid-intl', 'ent-amer', 'ent-intl'];
+const teamLabel = (id: string) => TEAM_LABELS[TEAM_IDS.indexOf(id)] ?? 'Unassigned';
+
+// The body rows of the table with this caption, each as the text of its cells.
+async function cellsOf(page: Page, caption: string): Promise<string[][]> {
+	const table = page.getByRole('table', { name: caption, exact: true });
+	await expect(table).toHaveCount(1);
+	return table
+		.locator('tbody tr')
+		.evaluateAll((all) =>
+			all.map((line) =>
+				[...line.children].map((cell) => (cell.textContent ?? '').replace(/\s+/g, ' ').trim())
+			)
+		);
+}
+
+test('lists every misroute beside its cause', async ({ page }) => {
+	const { routing } = committedResults();
+	await openReports(page);
+	expect(await cellsOf(page, 'Leads that did not reach the expected team')).toEqual(
+		routing.misroutes.map((entry) => [
+			entry.lead,
+			teamLabel(entry.expected),
+			teamLabel(entry.actual),
+			CAUSE_TEXT[entry.cause]
+		])
+	);
+	expect(routing.causes).toHaveLength(5);
+	expect(await cellsOf(page, 'Misroutes by cause')).toEqual(
+		routing.causes.map((entry) => [
+			CAUSE_TEXT[entry.cause],
+			`${entry.count} of ${routing.misroutes.length}`
+		])
+	);
+	await expect(page.locator('main')).toContainText(
+		'A misroute is listed under the first cause that applies, in this order.'
+	);
+});
+
+test('shows routing accuracy by team and the round-robin spread', async ({ page }) => {
+	const { routing } = committedResults();
+	await openReports(page);
+	expect(routing.byTeam.map((entry) => entry.team)).toEqual(TEAM_IDS);
+	expect(await cellsOf(page, 'Routing accuracy by team')).toEqual(
+		routing.byTeam.map((entry) => [
+			teamLabel(entry.team),
+			`${entry.correct} of ${entry.expected}`,
+			`${entry.received} of ${routing.accuracy.of}`
+		])
+	);
+	expect(await cellsOf(page, 'Round-robin spread')).toEqual(
+		routing.roundRobin.flatMap((entry, position) =>
+			entry.owners.map((owner) => [
+				teamLabel(entry.team),
+				owner.owner,
+				`${owner.leads} of ${routing.byTeam[position].received}`
+			])
+		)
+	);
+});
+
+test('shows data quality and first-touch attribution', async ({ page }) => {
+	const { quality, routing, attribution } = committedResults();
+	await openReports(page);
+	expect(await cellsOf(page, 'Rejected payloads by reason')).toEqual(
+		quality.rejectedByReason.map((entry) => [
+			entry.reason,
+			`${entry.count} of ${quality.rejected.count}`
+		])
+	);
+	const labels: Record<string, string> = {
+		form: 'Form',
+		signup: 'Product sign-up',
+		event: 'Event list',
+		chat: 'Chat'
+	};
+	const rows = await cellsOf(page, 'First-touch attribution by source');
+	expect(rows.map((row) => row.slice(0, 4))).toEqual(
+		attribution.map((entry) => [
+			labels[entry.source],
+			`${entry.leads} of ${routing.accuracy.of}`,
+			`${entry.mqls} of ${entry.leads}`,
+			`${entry.routed} of ${entry.leads}`
+		])
+	);
+	attribution.forEach((entry, position) => {
+		expect(rows[position][4]).toContain(`${entry.scoreSum} / ${entry.leads}`);
+	});
+	await expect(page.locator('main')).toContainText(
+		'A lead is credited to the source of its first payload in batch order'
+	);
+	// Nothing on this page changes after it loads, so it has no live region of its own.
+	await expect(page.locator('main [role="status"], main [aria-live]')).toHaveCount(0);
+});
+
+test('moves between the console and the reports', async ({ page }) => {
+	const { routing } = committedResults();
+	await page.goto('./');
+	await page.locator('button[data-ready]').waitFor();
+	const nav = page.getByRole('navigation', { name: 'Pages' });
+	await expect(nav.getByRole('link')).toHaveText(['Console', 'Reports']);
+	await nav.getByRole('link', { name: 'Reports', exact: true }).click();
+	await expect(page).toHaveURL(/\/leadflow\/reports$/);
+	await expect(page.getByRole('heading', { level: 1 })).toHaveText('Reports');
+	await expect(page.locator('main')).toContainText('This run matches the committed results file.');
+
+	await nav.getByRole('link', { name: 'Console', exact: true }).click();
+	await expect(page).toHaveURL(/\/leadflow\/$/);
+	await expect(page.getByRole('heading', { level: 1 })).toHaveText('leadflow');
+
+	// A misroute named on the Reports page can be looked up on the console.
+	const [misroute] = routing.misroutes;
+	if (misroute) {
+		await page.getByRole('button', { name: 'Replay batch', exact: true }).click();
+		await expect(page.getByRole('status')).toHaveText(FINISHED);
+		const row = (await tableRows(page)).find((candidate) => candidate.Payload === misroute.lead);
+		expect(row?.Outcome).toBe('Lead');
+		expect(row?.Owner.endsWith(teamLabel(misroute.actual))).toBe(true);
+	}
 });
