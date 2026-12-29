@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { payloads, truth } from '#lib/data/batch.ts';
+import { companyTable } from '#lib/data/company-table.ts';
 import { normaliseEmail } from './dedupe.ts';
 import { run } from './pipeline.ts';
+import { TEAMS } from './route.ts';
+import { DEFAULT_SCORING } from './score.ts';
 
-const result = run(payloads);
+const result = run(payloads, companyTable);
 const MERGED_VARIANTS = ['case', 'whitespace', 'plus-tag'];
 
 describe('run on the batch', () => {
@@ -120,7 +123,10 @@ describe('run on the batch', () => {
 			expect(lead.steps.map((step) => step.name), lead.id).toEqual([
 				...perPayload,
 				'merge',
-				'company'
+				'company',
+				'enrich',
+				'score',
+				'route'
 			]);
 			lead.payloads.forEach((record, position) => {
 				const [intake, match] = lead.steps.slice(position * 2);
@@ -140,7 +146,7 @@ describe('run on the batch', () => {
 					}
 				});
 			});
-			const [merge, company] = lead.steps.slice(-2);
+			const [merge, company] = lead.steps.slice(-5);
 			expect(merge).toEqual({
 				name: 'merge',
 				payloadId: lead.id,
@@ -167,7 +173,10 @@ describe('run on the batch', () => {
 			'intake',
 			'match',
 			'merge',
-			'company'
+			'company',
+			'enrich',
+			'score',
+			'route'
 		]);
 		expect(two?.steps[3].output).toEqual({
 			normalisedEmail: two?.email,
@@ -187,17 +196,139 @@ describe('run on the batch', () => {
 	});
 
 	it('gives the same result every time', () => {
-		expect(run(payloads)).toEqual(result);
+		expect(run(payloads, companyTable)).toEqual(result);
+	});
+});
+
+describe('enrichment, scoring and routing on the batch', () => {
+	const domains = new Set(companyTable.map((row) => row.domain));
+	const COUNTRIES = ['US', 'CA', 'BR', 'GB', 'DE', 'FR', 'JP', 'AU', 'SG'];
+
+	it('enriches a lead exactly when its domain is in the company table, and carries on after a miss', () => {
+		for (const lead of result.leads) {
+			expect(lead.enrichment.hit, lead.id).toBe(domains.has(lead.domain));
+			const [enrich, score, route] = lead.steps.slice(-3);
+			expect(enrich.payloadId).toBe(lead.id);
+			expect(enrich.input).toEqual({ domain: lead.domain });
+			expect(enrich.output).toEqual(
+				lead.enrichment.hit
+					? lead.enrichment
+					: { hit: false, reason: `no record for ${lead.domain} in the company table` }
+			);
+			expect(score.name).toBe('score');
+			expect(score.output).toEqual(lead.score);
+			expect(route.name).toBe('route');
+		}
+		expect(result.leads.some((lead) => !lead.enrichment.hit)).toBe(true);
+		expect(result.leads.some((lead) => lead.enrichment.hit)).toBe(true);
+	});
+
+	it('scores every lead from its enrichment and its payloads, with the inputs recorded', () => {
+		for (const lead of result.leads) {
+			const { score, enrichment } = lead;
+			expect(score.total, lead.id).toBe(score.fit + score.intent);
+			expect(score.threshold).toBe(50);
+			expect(score.mql, lead.id).toBe(score.total >= 50);
+			const sum = (kind: string) =>
+				score.fired.filter((rule) => rule.kind === kind).reduce((all, rule) => all + rule.points, 0);
+			expect(sum('fit'), lead.id).toBe(score.fit);
+			expect(sum('intent'), lead.id).toBe(score.intent);
+			if (!enrichment.hit) expect(score.fit, lead.id).toBe(0);
+			const input = lead.steps.at(-2)?.input as { employees: unknown; industry: unknown; signals: unknown[] };
+			expect(input.employees).toBe(enrichment.hit ? enrichment.employees : null);
+			expect(input.industry).toBe(enrichment.hit ? enrichment.industry : null);
+			expect(input.signals).toHaveLength(lead.payloads.length);
+		}
+		expect(result.leads.some((lead) => lead.score.mql)).toBe(true);
+		expect(result.leads.some((lead) => !lead.score.mql)).toBe(true);
+	});
+
+	it('gives the owners of each team their leads in turn, in batch order', () => {
+		for (const team of TEAMS) {
+			const routed = result.leads.flatMap((lead) => (lead.routing.team === team.id ? [lead] : []));
+			routed.forEach((lead, turn) => {
+				const { routing } = lead;
+				if (routing.team === 'unassigned') throw new Error('unreachable');
+				expect(routing.assignedBefore, lead.id).toBe(turn);
+				expect(routing.owner, lead.id).toBe(team.owners[turn % team.owners.length]);
+				expect(routing.segment).toBe(team.segment);
+				expect(routing.territory).toBe(team.territory);
+				const step = lead.steps.at(-1);
+				expect(step?.output).toEqual({ ...routing, owners: team.owners });
+				expect(step?.input).toMatchObject({ assignedBefore: turn, countryFrom: routing.countryFrom });
+			});
+		}
+	});
+
+	it('leaves a lead unassigned exactly when enrichment missed or it has no usable country', () => {
+		for (const lead of result.leads) {
+			const own = (lead.fields.country?.value ?? '').trim().toUpperCase();
+			const country = COUNTRIES.includes(own)
+				? own
+				: lead.enrichment.hit && COUNTRIES.includes(lead.enrichment.country)
+					? lead.enrichment.country
+					: null;
+			const unassigned = !lead.enrichment.hit || country === null;
+			expect(lead.routing.team === 'unassigned', lead.id).toBe(unassigned);
+			if (lead.routing.team === 'unassigned') {
+				expect(lead.routing.owner).toBeNull();
+				expect(lead.routing.reason, lead.id).not.toBe('');
+				expect(lead.steps.at(-1)?.output).toEqual(lead.routing);
+				expect(lead.steps.at(-1)?.input).toMatchObject({ assignedBefore: null });
+			} else {
+				expect(lead.routing.owner, lead.id).toBeTruthy();
+			}
+		}
+		expect(result.leads.some((lead) => lead.routing.team === 'unassigned')).toBe(true);
+	});
+
+	it('gives the same result with the default scoring passed in, and routing does not depend on scoring', () => {
+		expect(run(payloads, companyTable, DEFAULT_SCORING)).toEqual(result);
+		const zero = {
+			threshold: 50,
+			points: Object.fromEntries(Object.keys(DEFAULT_SCORING.points).map((id) => [id, 0]))
+		} as typeof DEFAULT_SCORING;
+		const flat = run(payloads, companyTable, zero);
+		expect(flat.leads.map((lead) => lead.routing)).toEqual(result.leads.map((lead) => lead.routing));
+		expect(flat.leads.every((lead) => lead.score.total === 0 && !lead.score.mql)).toBe(true);
+		expect(flat.leads.map((lead) => lead.score)).not.toEqual(result.leads.map((lead) => lead.score));
 	});
 });
 
 describe('run', () => {
+	it('enriches, scores and routes a hand-made lead', () => {
+		const form = { id: 'a1', source: 'form', email: 'ada.quill17@alderworks.example', first_name: 'Ada', last_name: 'Quill', company: 'Alderworks', interest: 'demo', country: 'us' };
+		const table = [{ domain: 'alderworks.example', name: 'Alderworks', employees: 150, industry: 'retail', country: 'DE' }];
+		const [lead] = run([form], table).leads;
+		expect(lead.enrichment).toEqual({ hit: true, company: 'Alderworks', employees: 150, industry: 'retail', country: 'DE', region: 'emea' });
+		expect(lead.score).toMatchObject({ fit: 20, intent: 30, total: 50, mql: true });
+		expect(lead.routing).toMatchObject({ team: 'mid-amer', owner: 'Liv C.', countryFrom: 'lead', assignedBefore: 0 });
+		expect(lead.steps.slice(-3)).toEqual([
+			{ name: 'enrich', payloadId: 'a1', input: { domain: 'alderworks.example' }, output: lead.enrichment },
+			{
+				name: 'score',
+				payloadId: 'a1',
+				input: { employees: 150, industry: 'retail', signals: [{ payloadId: 'a1', source: 'form', signal: 'interest demo' }] },
+				output: lead.score
+			},
+			{
+				name: 'route',
+				payloadId: 'a1',
+				input: { employees: 150, country: 'US', countryFrom: 'lead', assignedBefore: 0 },
+				output: { ...lead.routing, owners: ['Liv C.', 'Pax H.', 'Suri V.'] }
+			}
+		]);
+		const [missed] = run([form], []).leads;
+		expect(missed.routing).toEqual({ team: 'unassigned', segment: null, territory: 'amer', owner: null, reason: 'company size is unknown: no company record' });
+		expect(missed.steps.at(-1)?.input).toEqual({ employees: null, country: 'US', countryFrom: 'lead', assignedBefore: null });
+	});
+
 	it('returns nothing for an empty batch', () => {
-		expect(run([])).toEqual({ rows: [], leads: [] });
+		expect(run([], [])).toEqual({ rows: [], leads: [] });
 	});
 
 	it('keeps a row for values that are not payloads at all', () => {
-		expect(run([null, 7, { source: 'fax', id: 'x1' }])).toEqual({
+		expect(run([null, 7, { source: 'fax', id: 'x1' }], [])).toEqual({
 			rows: [
 				{ index: 0, payloadId: 'p001', source: 'unknown', outcome: 'rejected', reason: 'payload is not a JSON object' },
 				{ index: 1, payloadId: 'p002', source: 'unknown', outcome: 'rejected', reason: 'payload is not a JSON object' },
@@ -211,7 +342,7 @@ describe('run', () => {
 		const chat = { id: 'a1', source: 'chat', email: 'Ada.Quill17@Alderworks.example', topic: 'sales', name: 'A. Quill' };
 		const form = { id: 'a2', source: 'form', email: ' ada.quill17+form@alderworks.example', first_name: 'Ada', last_name: 'Quill', company: 'Alderworks', interest: 'demo', website: 'https://www.alderworks.example/' };
 		const other = { id: 'a3', source: 'chat', email: 'aquill17@alderworks.example', topic: 'other' };
-		const { rows, leads } = run([chat, form, other]);
+		const { rows, leads } = run([chat, form, other], []);
 		expect(rows.map((row) => [row.outcome, row.leadId])).toEqual([
 			['lead', 'a1'],
 			['merged', 'a1'],

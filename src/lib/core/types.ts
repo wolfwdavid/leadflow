@@ -53,6 +53,9 @@ export type Lead = {
 	sameCompany: string[];
 	payloads: Intake[];
 	steps: Step[];
+	enrichment: Enrichment;
+	score: Score;
+	routing: Routing;
 };
 
 export type RunResult = { rows: Row[]; leads: Lead[] };

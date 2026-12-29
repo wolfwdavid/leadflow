@@ -2,6 +2,7 @@
 	import { run } from '#lib/core/pipeline.ts';
 	import { SOURCE_LABEL, type Lead, type Row, type Source } from '#lib/core/types.ts';
 	import { payloads } from '#lib/data/batch.ts';
+	import { companyTable } from '#lib/data/company-table.ts';
 	import LeadDialog from '#lib/ui/LeadDialog.svelte';
 	import { painted } from '#lib/ui/painted.ts';
 	import { statusText, type Status } from '#lib/ui/status.ts';
@@ -57,7 +58,7 @@
 		selected = null;
 		await painted();
 		try {
-			const result = run(payloads);
+			const result = run(payloads, companyTable);
 			const total = result.rows.length;
 			leads = new Map(result.leads.map((lead) => [lead.id, lead]));
 			// Rows arrive in steps so progress can be followed; with reduced motion, all at once.
