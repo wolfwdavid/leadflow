@@ -9,7 +9,7 @@ export default defineConfig({
 	testDir: 'e2e',
 	forbidOnly: !!process.env.CI,
 	reporter: 'list',
-	// Generous for a slow CI runner; the page itself has no timed steps.
+	// Generous for a slow CI runner; a replay reveals its rows in short paced steps.
 	expect: { timeout: 10000 },
 	use: {
 		// The trailing slash matters: tests navigate with relative URLs ('./').

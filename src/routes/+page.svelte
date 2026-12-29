@@ -1,22 +1,64 @@
 <script lang="ts">
 	import { run } from '#lib/core/pipeline.ts';
-	import { SOURCE_LABEL, type RunResult, type Source } from '#lib/core/types.ts';
+	import { SOURCE_LABEL, type Row, type Source } from '#lib/core/types.ts';
 	import { payloads } from '#lib/data/batch.ts';
+	import { painted } from '#lib/ui/painted.ts';
+	import { statusText, type Status } from '#lib/ui/status.ts';
 
-	let result = $state.raw<RunResult | undefined>();
-	let emails = $derived(new Map(result?.leads.map((lead) => [lead.id, lead.email])));
-	let status = $derived.by(() => {
-		if (!result) return `Press Replay batch to run the ${payloads.length} payloads.`;
-		const count = (outcome: string) =>
-			result!.rows.filter((row) => row.outcome === outcome).length;
-		return `Replay finished: ${result.rows.length} payloads, ${count('lead')} leads, ${count('rejected')} rejected.`;
-	});
+	const STEP = 60;
+	const PAUSE_MS = 150;
+
+	let status = $state.raw<Status>({ phase: 'idle', total: payloads.length });
+	let rows = $state.raw<Row[]>([]);
+	let emails = $state.raw(new Map<string, string>());
+	let timer: ReturnType<typeof setTimeout> | undefined;
 	// Set once the page is interactive, so nothing presses a button that cannot answer yet.
 	let button: HTMLButtonElement;
 
 	$effect(() => {
 		button.dataset.ready = '';
+		// A pause still pending when the page is left never resumes.
+		return () => clearTimeout(timer);
 	});
+
+	function pause(ms: number): Promise<void> {
+		return new Promise((resolve) => {
+			timer = setTimeout(resolve, ms);
+		});
+	}
+
+	// The button is never disabled, so it keeps focus; a press during a replay does nothing.
+	async function replay() {
+		if (status.phase === 'running') return;
+		status = { phase: 'running', shown: 0, total: payloads.length };
+		rows = [];
+		await painted();
+		try {
+			const result = run(payloads);
+			const total = result.rows.length;
+			emails = new Map(result.leads.map((lead) => [lead.id, lead.email]));
+			// Rows arrive in steps so progress can be followed; with reduced motion, all at once.
+			if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+				for (let shown = STEP; shown < total; shown += STEP) {
+					rows = result.rows.slice(0, shown);
+					status = { phase: 'running', shown, total };
+					await pause(PAUSE_MS);
+				}
+			}
+			rows = result.rows;
+			const count = (outcome: Row['outcome']) =>
+				result.rows.filter((row) => row.outcome === outcome).length;
+			status = {
+				phase: 'done',
+				total,
+				leads: count('lead'),
+				merged: count('merged'),
+				rejected: count('rejected')
+			};
+		} catch (error) {
+			status = { phase: 'error', message: error instanceof Error ? error.message : String(error) };
+		}
+	}
 </script>
 
 <svelte:head>
@@ -30,11 +72,11 @@
 	repository. Nothing here describes a real person or company.
 </p>
 
-<button type="button" bind:this={button} onclick={() => (result = run(payloads))}>
+<button type="button" bind:this={button} onclick={replay}>
 	Replay batch
 </button>
 
-<p role="status">{status}</p>
+<p role="status">{statusText(status)}</p>
 
 <table>
 	<caption>Every payload in the batch, in order</caption>
@@ -48,7 +90,7 @@
 		</tr>
 	</thead>
 	<tbody>
-		{#each result?.rows ?? [] as row (row.payloadId)}
+		{#each rows as row (row.payloadId)}
 			<tr>
 				<td>{row.index + 1}</td>
 				<td>{row.payloadId}</td>
