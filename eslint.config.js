@@ -36,7 +36,7 @@ export default tseslint.config(
 	},
 	{
 		// The pipeline and the generator must give the same result on every machine.
-		files: ['src/lib/core/**/*.ts', 'src/lib/data/**/*.ts'],
+		files: ['src/lib/core/**/*.ts', 'src/lib/data/**/*.ts', 'src/lib/report/**/*.ts'],
 		rules: {
 			'no-restricted-properties': [
 				'error',
@@ -86,9 +86,27 @@ export default tseslint.config(
 				{
 					patterns: [
 						{
-							group: ['svelte', 'svelte/*', '$app/*', '**/ui/**', '**/data/**'],
+							group: ['svelte', 'svelte/*', '$app/*', '**/ui/**', '**/data/**', '**/report/**'],
 							message:
 								"Core is framework-free and takes its data as arguments, so it can never read the generator's ground truth."
+						}
+					]
+				}
+			]
+		}
+	},
+	{
+		files: ['src/lib/data/**/*.ts'],
+		ignores: ['src/lib/data/**/*.test.ts'],
+		rules: {
+			'no-restricted-imports': [
+				'error',
+				{
+					patterns: [
+						{
+							group: ['svelte', 'svelte/*', '$app/*', '**/ui/**', '**/core/**', '**/report/**'],
+							message:
+								'The generator, the company table and the labels are independent of the pipeline.'
 						}
 					]
 				}

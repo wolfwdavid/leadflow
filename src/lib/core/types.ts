@@ -56,3 +56,72 @@ export type Lead = {
 };
 
 export type RunResult = { rows: Row[]; leads: Lead[] };
+
+export type Region = 'amer' | 'emea' | 'apac';
+export type Segment = 'smb' | 'mid' | 'ent';
+export type Territory = 'amer' | 'intl';
+export type TeamId = 'smb-amer' | 'smb-intl' | 'mid-amer' | 'mid-intl' | 'ent-amer' | 'ent-intl';
+
+// One row of the company table the pipeline enriches from.
+export type CompanyRecord = {
+	domain: string;
+	name: string;
+	employees: number;
+	industry: string;
+	country: string;
+};
+
+export type Enrichment =
+	| { hit: true; company: string; employees: number; industry: string; country: string; region: Region | null }
+	| { hit: false };
+
+export type RuleId =
+	| 'fit-size-enterprise'
+	| 'fit-size-mid'
+	| 'fit-size-smb'
+	| 'fit-industry-target'
+	| 'intent-form-demo'
+	| 'intent-form-pricing'
+	| 'intent-signup-team'
+	| 'intent-signup-trial'
+	| 'intent-event-booth'
+	| 'intent-chat-sales';
+
+export type ScoringConfig = { threshold: number; points: Record<RuleId, number> };
+
+// `value` says what the rule fired on.
+export type FiredRule = {
+	id: RuleId;
+	kind: 'fit' | 'intent';
+	label: string;
+	value: string;
+	points: number;
+};
+
+export type Score = {
+	fit: number;
+	intent: number;
+	total: number;
+	threshold: number;
+	mql: boolean;
+	fired: FiredRule[];
+};
+
+// `assignedBefore` is how many leads the team had been given before this one.
+export type Routing =
+	| {
+			team: TeamId;
+			segment: Segment;
+			territory: Territory;
+			countryFrom: 'lead' | 'company table';
+			rule: string;
+			owner: string;
+			assignedBefore: number;
+	  }
+	| {
+			team: 'unassigned';
+			segment: Segment | null;
+			territory: Territory | null;
+			owner: null;
+			reason: string;
+	  };

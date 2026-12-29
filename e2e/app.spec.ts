@@ -407,3 +407,40 @@ test('gives the same timelines on every replay', async ({ page }) => {
 	const again = await openRow(page, index, leadId);
 	expect(await again.innerText()).toBe(first);
 });
+
+const TEAM_LABELS = [
+	'SMB Americas',
+	'SMB EMEA and APAC',
+	'Mid-market Americas',
+	'Mid-market EMEA and APAC',
+	'Enterprise Americas',
+	'Enterprise EMEA and APAC'
+];
+
+// Replays, then opens the first lead row that has an owner.
+async function openFirstOwned(page: Page) {
+	await replay(page);
+	const rows = await tableRows(page);
+	const index = rows.findIndex((row) => row.Outcome === 'Lead' && row.Owner !== 'Unassigned');
+	expect(index).toBeGreaterThanOrEqual(0);
+	const row = rows[index];
+	const dialog = await openRow(page, index, row.Payload);
+	return { dialog, row, rows, index };
+}
+
+test('shows enrichment, score and owner for a lead', async ({ page }) => {
+	const { dialog, row, rows } = await openFirstOwned(page);
+	expect(Object.keys(rows[0])).toContain('Score');
+	expect(Object.keys(rows[0])).toContain('Owner');
+	const headings = await dialog
+		.getByRole('list', { name: 'Timeline' })
+		.locator('> li h4')
+		.allInnerTexts();
+	expect(headings.slice(-3).map((heading) => heading.trim())).toEqual(['Enrichment', 'Score', 'Routing']);
+	const fired = dialog.getByRole('table', { name: 'Scoring rules that fired' });
+	await expect(fired.getByRole('columnheader')).toHaveText(['Rule', 'Kind', 'Fired on', 'Points']);
+	const [owner, team] = row.Owner.split(', ');
+	expect(TEAM_LABELS).toContain(team);
+	expect(owner).toMatch(/^[A-Z][a-z]+ [A-Z]\.$/);
+	await expect(dialog).toContainText(`Owner: ${owner}, ${team}.`);
+});
