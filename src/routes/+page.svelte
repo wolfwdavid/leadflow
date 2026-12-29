@@ -2,10 +2,19 @@
 	import { parsePasted } from '#lib/core/input.ts';
 	import { run } from '#lib/core/pipeline.ts';
 	import { TEAMS } from '#lib/core/route.ts';
-	import { SOURCE_LABEL, type Lead, type Row, type RunResult, type Source } from '#lib/core/types.ts';
+	import { DEFAULT_SCORING, RULES } from '#lib/core/score.ts';
+	import {
+		SOURCE_LABEL,
+		type Lead,
+		type Row,
+		type RunResult,
+		type ScoringConfig,
+		type Source
+	} from '#lib/core/types.ts';
 	import { payloads } from '#lib/data/batch.ts';
 	import { companyTable } from '#lib/data/company-table.ts';
 	import LeadDialog from '#lib/ui/LeadDialog.svelte';
+	import ScoringRules from '#lib/ui/ScoringRules.svelte';
 	import { painted } from '#lib/ui/painted.ts';
 	import { statusText, type Status } from '#lib/ui/status.ts';
 
@@ -64,6 +73,14 @@
 	let pasted = $state.raw<unknown[]>([]);
 	let latest = $state.raw<string | null>(null);
 	let text = $state('');
+	// The rules the next run will use, and the rules the rows on screen were made with. The
+	// published rules are frozen; an edit always makes a new object.
+	let scoring = $state.raw<ScoringConfig>(DEFAULT_SCORING);
+	let ranWith = $state.raw<ScoringConfig>(DEFAULT_SCORING);
+	const edited = $derived(
+		ranWith.threshold !== DEFAULT_SCORING.threshold ||
+			RULES.some((rule) => ranWith.points[rule.id] !== DEFAULT_SCORING.points[rule.id])
+	);
 	let status = $state.raw<Status>({ phase: 'idle', total: payloads.length });
 	let rows = $state.raw<Row[]>([]);
 	let leads = $state.raw(new Map<string, Lead>());
@@ -114,6 +131,13 @@
 		});
 	}
 
+	// Every run on this page uses the rules in the fields and records them.
+	function runWith(all: unknown[]): RunResult {
+		const result = run(all, companyTable, scoring);
+		ranWith = scoring;
+		return result;
+	}
+
 	function show(result: RunResult) {
 		leads = new Map(result.leads.map((lead) => [lead.id, lead]));
 		rows = result.rows;
@@ -129,7 +153,7 @@
 			return;
 		}
 		try {
-			const result = run([...all, parsed.payload], companyTable);
+			const result = runWith([...all, parsed.payload]);
 			const row = result.rows[result.rows.length - 1];
 			pasted = [...pasted, parsed.payload];
 			show(result);
@@ -152,7 +176,7 @@
 		if (status.phase === 'running') return;
 		pasted = [];
 		latest = null;
-		show(run(payloads, companyTable));
+		show(runWith(payloads));
 		status = { phase: 'note', message: 'Pasted payloads cleared.' };
 	}
 
@@ -166,7 +190,7 @@
 		selected = null;
 		await painted();
 		try {
-			const result = run(all, companyTable);
+			const result = runWith(all);
 			const total = result.rows.length;
 			show({ rows: [], leads: result.leads });
 			// Rows arrive in steps so progress can be followed; with reduced motion, all at once.
@@ -261,6 +285,16 @@
 	{/if}
 </section>
 
+<ScoringRules
+	{scoring}
+	onchange={(next) => (scoring = next)}
+	onreject={(message) => (status = { phase: 'note', message })}
+	onreset={() => {
+		scoring = DEFAULT_SCORING;
+		status = { phase: 'note', message: 'Scoring rules reset to the published values.' };
+	}}
+/>
+
 <p>
 	Payloads with the same email (ignoring capital letters, spaces around it and a +tag) are one
 	person and are merged into one lead. When they are merged, each field is taken by source in this
@@ -282,6 +316,12 @@
 	country.
 </p>
 
+{#if edited && rows.length > 0}
+	<p>
+		These results were made with edited scoring rules. They are not the published numbers; the
+		Reports page always uses the published rules.
+	</p>
+{/if}
 {#if pasted.length > 0}
 	<p>
 		This table includes {pasted.length} pasted {pasted.length === 1 ? 'payload' : 'payloads'} at the

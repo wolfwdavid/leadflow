@@ -354,17 +354,18 @@ test('works with the keyboard alone and keeps focus', async ({ page }) => {
 	await expect(replayButton).toBeFocused();
 	await focusIsVisible('replay button after the replay');
 
-	// The paste section sits between the replay button and the table.
+	// The paste section and the scoring rules sit between the replay button and the table.
 	const between = [
 		page.locator('summary', { hasText: 'Payload fields by source' }),
 		page.getByRole('textbox', { name: 'Payload as JSON' }),
 		page.getByRole('button', { name: 'Run payload', exact: true }),
-		page.getByRole('button', { name: 'Clear pasted payloads', exact: true })
+		page.getByRole('button', { name: 'Clear pasted payloads', exact: true }),
+		page.locator('summary', { hasText: 'Scoring rules' })
 	];
 	for (const [position, stop] of between.entries()) {
 		await page.keyboard.press('Tab');
 		await expect(stop).toBeFocused();
-		await focusIsVisible(`stop ${position + 1} of the paste section`);
+		await focusIsVisible(`stop ${position + 1} between the button and the table`);
 	}
 	await page.keyboard.press('Tab');
 	const open = page.locator('main > table > tbody > tr').first().getByRole('button');
@@ -928,4 +929,156 @@ test('clears pasted payloads', async ({ page }) => {
 	await expect(page.locator('main')).not.toContainText('pasted payload at the end');
 	await expect(pasteSection(page).getByRole('button', { name: /^Open / })).toHaveCount(0);
 	await expect(clear).toBeFocused();
+});
+
+const EDITED =
+	'These results were made with edited scoring rules. They are not the published numbers; the Reports page always uses the published rules.';
+const DEMO_RULE = 'Form asked for a demo';
+// The published points, in the order of the scoring-rules table, and the published threshold.
+const PUBLISHED_POINTS = ['30', '20', '10', '20', '30', '20', '25', '15', '10', '25'];
+const PUBLISHED_THRESHOLD = '50';
+
+async function replayAgain(page: Page) {
+	await page.getByRole('button', { name: 'Replay batch', exact: true }).click();
+	await expect(page.getByRole('status')).toContainText('Replaying');
+	await expect(page.getByRole('status')).toHaveText(FINISHED);
+}
+
+// Opens the scoring rules and returns the points field of this rule.
+async function pointsField(page: Page, rule: string) {
+	const summary = page.locator('summary', { hasText: 'Scoring rules' });
+	if (!(await summary.evaluate((element) => (element.parentElement as HTMLDetailsElement).open))) {
+		await summary.click();
+	}
+	return page.getByRole('textbox', { name: `Points for ${rule}`, exact: true });
+}
+
+// Types a value into a field and commits it with Enter, which leaves focus in the field.
+async function commit(field: Locator, value: string) {
+	await field.fill(value);
+	await field.press('Enter');
+	await expect(field).toBeFocused();
+}
+
+test('replays with an edited scoring rule and labels the results', async ({ page }) => {
+	await replay(page);
+	const before = await tableRows(page);
+	await expect(page.locator('main')).not.toContainText(EDITED);
+
+	const rules = page.getByRole('table', { name: 'Scoring rules', exact: true });
+	const field = await pointsField(page, DEMO_RULE);
+	await expect(rules.getByRole('columnheader')).toHaveText(['Rule', 'Kind', 'Points']);
+	await expect(rules.locator('tbody th[scope="row"]')).toHaveCount(10);
+	await commit(field, '0');
+	// Changing a rule does not replay by itself.
+	await expect(page.locator('main')).not.toContainText(EDITED);
+	expect(await tableRows(page)).toEqual(before);
+
+	await replayAgain(page);
+	await expect(page.locator('main p', { hasText: EDITED })).toHaveText(EDITED);
+	const after = await tableRows(page);
+	expect(after.map((row) => row.Owner)).toEqual(before.map((row) => row.Owner));
+	const total = (row: Record<string, string>) => Number(row.Score.split(' ')[0]);
+	const changed = after.findIndex((row, index) => row.Score !== before[index].Score);
+	expect(changed).toBeGreaterThanOrEqual(0);
+	for (const [index, row] of after.entries()) {
+		if (row.Outcome === 'Lead') expect(total(row), row.Payload).toBeLessThanOrEqual(total(before[index]));
+	}
+	expect(total(after[changed])).toBe(total(before[changed]) - 30);
+
+	const dialog = await openRow(page, changed, after[changed].Payload);
+	const fired = dialog.getByRole('table', { name: 'Scoring rules that fired' });
+	await expect(fired.locator('tbody tr', { hasText: DEMO_RULE }).locator('td').last()).toHaveText('0');
+});
+
+test('changes who is a marketing-qualified lead with the threshold', async ({ page }) => {
+	await replay(page);
+	await pointsField(page, DEMO_RULE);
+	await commit(page.getByRole('textbox', { name: 'Threshold', exact: true }), '0');
+	await replayAgain(page);
+	await expect(page.locator('main')).toContainText(EDITED);
+	const rows = await tableRows(page);
+	const leads = rows.filter((row) => row.Outcome === 'Lead');
+	expect(leads).toHaveLength(186);
+	for (const row of leads) expect(row.Score, row.Payload).toMatch(/^\d+ \(MQL\)$/);
+
+	const index = rows.findIndex((row) => row.Outcome === 'Lead');
+	const dialog = await openRow(page, index, rows[index].Payload);
+	await expect(dialog).toContainText('A lead is a marketing-qualified lead at 0 or more: this one is.');
+});
+
+test('keeps the published numbers when rules are edited', async ({ page }) => {
+	const { scoring } = committedResults();
+	await replay(page);
+	await commit(await pointsField(page, DEMO_RULE), '0');
+	await commit(page.getByRole('textbox', { name: 'Threshold', exact: true }), '5');
+	await replayAgain(page);
+	await expect(page.locator('main')).toContainText(EDITED);
+
+	await page.getByRole('navigation', { name: 'Pages' }).getByRole('link', { name: 'Reports' }).click();
+	const main = page.locator('main');
+	await expect(main).toContainText('This run matches the committed results file.');
+	await expect(main).toContainText(
+		`Marketing-qualified leads: ${scoring.mqls.count} of ${scoring.mqls.of} leads, at a threshold of ${scoring.threshold} points.`
+	);
+	await expect(main).not.toContainText(EDITED);
+});
+
+test('resets the scoring rules', async ({ page }) => {
+	await replay(page);
+	const first = (await tableRows(page)).map((row) => row.Score);
+	const field = await pointsField(page, DEMO_RULE);
+	const threshold = page.getByRole('textbox', { name: 'Threshold', exact: true });
+	const fields = page.getByRole('table', { name: 'Scoring rules', exact: true }).getByRole('textbox');
+	const values = () => fields.evaluateAll((all) => all.map((input) => (input as HTMLInputElement).value));
+	expect(await values()).toEqual(PUBLISHED_POINTS);
+	await expect(threshold).toHaveValue(PUBLISHED_THRESHOLD);
+
+	await commit(field, '5');
+	await commit(threshold, '70');
+	await replayAgain(page);
+	await expect(page.locator('main')).toContainText(EDITED);
+	expect((await tableRows(page)).map((row) => row.Score)).not.toEqual(first);
+
+	const reset = page.getByRole('button', { name: 'Reset rules', exact: true });
+	await reset.click();
+	await expect(page.getByRole('status')).toHaveText('Scoring rules reset to the published values.');
+	await expect(reset).toBeFocused();
+	expect(await values()).toEqual(PUBLISHED_POINTS);
+	await expect(threshold).toHaveValue(PUBLISHED_THRESHOLD);
+	// The results on screen were still made with the edited rules.
+	await expect(page.locator('main')).toContainText(EDITED);
+
+	await replayAgain(page);
+	await expect(page.locator('main')).not.toContainText(EDITED);
+	expect((await tableRows(page)).map((row) => row.Score)).toEqual(first);
+});
+
+test('refuses points that are not a whole number from 0 to 100', async ({ page }) => {
+	await page.goto('./');
+	await page.locator('button[data-ready]').waitFor();
+	const status = page.getByRole('status');
+	const field = await pointsField(page, DEMO_RULE);
+	const refused = `Points must be a whole number from 0 to 100; ${DEMO_RULE} stays at 30.`;
+	for (const value of ['2.5', '-3', '101', 'ten']) {
+		await commit(field, '30');
+		await commit(field, value);
+		await expect(status, value).toHaveText(refused);
+		await expect(field, value).toHaveValue('30');
+	}
+
+	// Clearing the field and leaving it: the value comes back and focus goes where Tab took it.
+	await commit(field, '12');
+	await field.fill('');
+	await page.keyboard.press('Tab');
+	await expect(status).toHaveText(`Points must be a whole number from 0 to 100; ${DEMO_RULE} stays at 12.`);
+	await expect(field).toHaveValue('12');
+	await expect(page.getByRole('textbox', { name: 'Points for Form asked about pricing', exact: true })).toBeFocused();
+
+	const threshold = page.getByRole('textbox', { name: 'Threshold', exact: true });
+	await commit(threshold, '201');
+	await expect(status).toHaveText('The threshold must be a whole number from 0 to 200; it stays at 50.');
+	await expect(threshold).toHaveValue('50');
+	await commit(threshold, '200');
+	await expect(threshold).toHaveValue('200');
 });

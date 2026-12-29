@@ -75,7 +75,7 @@ describe('theme colours', () => {
 
 	it('uses only defined tokens, and no colour outside theme.css', () => {
 		const files = styleFiles(src.replace(/[\\/]$/, ''));
-		expect(files.length).toBeGreaterThanOrEqual(5);
+		expect(files.length).toBeGreaterThanOrEqual(6);
 		for (const file of files) {
 			const text = readFileSync(file, 'utf8');
 			for (const [, name] of text.matchAll(/var\((--[a-z-]+)/g)) {
