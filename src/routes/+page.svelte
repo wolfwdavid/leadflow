@@ -1,7 +1,8 @@
 <script lang="ts">
+	import { parsePasted } from '#lib/core/input.ts';
 	import { run } from '#lib/core/pipeline.ts';
 	import { TEAMS } from '#lib/core/route.ts';
-	import { SOURCE_LABEL, type Lead, type Row, type Source } from '#lib/core/types.ts';
+	import { SOURCE_LABEL, type Lead, type Row, type RunResult, type Source } from '#lib/core/types.ts';
 	import { payloads } from '#lib/data/batch.ts';
 	import { companyTable } from '#lib/data/company-table.ts';
 	import LeadDialog from '#lib/ui/LeadDialog.svelte';
@@ -16,6 +17,53 @@
 		rejected: 'Rejected'
 	};
 
+	// What each source's schema asks for at intake. A pasted payload is given an id when it has none.
+	const FIELDS: { source: Source; required: string; optional: string }[] = [
+		{
+			source: 'form',
+			required: 'source "form", email, first_name, last_name, company, interest (demo, pricing or newsletter)',
+			optional: 'id, website, job_title, country'
+		},
+		{
+			source: 'signup',
+			required: 'source "signup", email, full_name, workspace, plan (free, trial or team)',
+			optional: 'id, job_title, country'
+		},
+		{
+			source: 'event',
+			required: 'source "event", email, full_name, organisation, event, booth_scan (true or false)',
+			optional: 'id, job_title, country'
+		},
+		{
+			source: 'chat',
+			required: 'source "chat", email, topic (sales, support or other)',
+			optional: 'id, name, company, website'
+		}
+	];
+	const EXAMPLE = JSON.stringify(
+		{
+			id: 'mine-1',
+			source: 'form',
+			email: 'sam.rivers@harbourline.example',
+			first_name: 'Sam',
+			last_name: 'Rivers',
+			company: 'Harbourline',
+			interest: 'demo',
+			job_title: 'Operations lead',
+			country: 'CA'
+		},
+		null,
+		2
+	);
+	// A payload that is not a JSON object is numbered by its position, like p241. A pasted id of
+	// that form is renamed, so it can never meet such a number.
+	const POSITION = /^p\d+$/;
+
+	// Pasted payloads and the lead the latest one became or joined. They live in this page's
+	// memory only: never sent, never stored, gone on reload.
+	let pasted = $state.raw<unknown[]>([]);
+	let latest = $state.raw<string | null>(null);
+	let text = $state('');
 	let status = $state.raw<Status>({ phase: 'idle', total: payloads.length });
 	let rows = $state.raw<Row[]>([]);
 	let leads = $state.raw(new Map<string, Lead>());
@@ -66,17 +114,61 @@
 		});
 	}
 
+	function show(result: RunResult) {
+		leads = new Map(result.leads.map((lead) => [lead.id, lead]));
+		rows = result.rows;
+	}
+
+	function runPayload() {
+		if (status.phase === 'running') return;
+		const all = [...payloads, ...pasted];
+		const ids = new Set(run(all, companyTable).rows.map((row) => row.payloadId));
+		const parsed = parsePasted(text, { has: (id) => ids.has(id) || POSITION.test(id) });
+		if (!parsed.ok) {
+			status = { phase: 'note', message: `Your payload was not run: ${parsed.reason}.` };
+			return;
+		}
+		try {
+			const result = run([...all, parsed.payload], companyTable);
+			const row = result.rows[result.rows.length - 1];
+			pasted = [...pasted, parsed.payload];
+			show(result);
+			latest = row.leadId ?? null;
+			status = {
+				phase: 'pasted',
+				id: row.payloadId,
+				outcome: row.outcome,
+				leadId: row.leadId,
+				reason: row.reason,
+				renamedFrom: parsed.renamedFrom
+			};
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error);
+			status = { phase: 'note', message: `Your payload was not run: ${reason}.` };
+		}
+	}
+
+	function clearPasted() {
+		if (status.phase === 'running') return;
+		pasted = [];
+		latest = null;
+		show(run(payloads, companyTable));
+		status = { phase: 'note', message: 'Pasted payloads cleared.' };
+	}
+
 	// The button is never disabled, so it keeps focus; a press during a replay does nothing.
+	// Pasted payloads run after the batch.
 	async function replay() {
 		if (status.phase === 'running') return;
-		status = { phase: 'running', shown: 0, total: payloads.length };
+		const all = [...payloads, ...pasted];
+		status = { phase: 'running', shown: 0, total: all.length };
 		rows = [];
 		selected = null;
 		await painted();
 		try {
-			const result = run(payloads, companyTable);
+			const result = run(all, companyTable);
 			const total = result.rows.length;
-			leads = new Map(result.leads.map((lead) => [lead.id, lead]));
+			show({ rows: [], leads: result.leads });
 			// Rows arrive in steps so progress can be followed; with reduced motion, all at once.
 			if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
 				for (let shown = STEP; shown < total; shown += STEP) {
@@ -118,6 +210,57 @@
 
 <p role="status">{statusText(status)}</p>
 
+<section aria-labelledby="paste-title">
+	<h2 id="paste-title">Paste your own payload</h2>
+	<p>
+		Paste one JSON payload. It runs in this page only: it is not sent anywhere, not saved, and not
+		part of the published numbers on the Reports page.
+	</p>
+	<details>
+		<summary>Payload fields by source</summary>
+		<p>
+			A payload with no id, or with an id another payload already has, is shown under a new id
+			such as pasted-1.
+		</p>
+		<table>
+			<caption>Fields each source accepts</caption>
+			<thead>
+				<tr>
+					<th scope="col">Source</th>
+					<th scope="col">Required</th>
+					<th scope="col">Optional</th>
+				</tr>
+			</thead>
+			<tbody>
+				{#each FIELDS as entry (entry.source)}
+					<tr>
+						<th scope="row">{SOURCE_LABEL[entry.source]}</th>
+						<td>{entry.required}</td>
+						<td>{entry.optional}</td>
+					</tr>
+				{/each}
+			</tbody>
+		</table>
+		<p>An example, with invented values:</p>
+		<pre>{EXAMPLE}</pre>
+	</details>
+	<label for="paste-text">Payload as JSON</label>
+	<textarea id="paste-text" rows="8" spellcheck="false" autocomplete="off" bind:value={text}
+	></textarea>
+	<p>
+		<button type="button" onclick={runPayload}>Run payload</button>
+		<button type="button" onclick={clearPasted}>Clear pasted payloads</button>
+	</p>
+	{#if latest}
+		<p>
+			Latest pasted payload: lead {latest}
+			<button type="button" onclick={() => (selected = leads.get(latest ?? '') ?? null)}>
+				Open {latest}
+			</button>
+		</p>
+	{/if}
+</section>
+
 <p>
 	Payloads with the same email (ignoring capital letters, spaces around it and a +tag) are one
 	person and are merged into one lead. When they are merged, each field is taken by source in this
@@ -138,6 +281,13 @@
 	company in eight is absent, one in eight has an old employee count, one in eight has an old
 	country.
 </p>
+
+{#if pasted.length > 0}
+	<p>
+		This table includes {pasted.length} pasted {pasted.length === 1 ? 'payload' : 'payloads'} at the
+		end. Pasted payloads are not part of the published numbers on the Reports page.
+	</p>
+{/if}
 
 <table>
 	<caption>Every payload in the batch, in order</caption>
@@ -202,6 +352,23 @@
 	}
 
 	.detail {
+		overflow-wrap: anywhere;
+	}
+
+	label,
+	textarea {
+		display: block;
+	}
+
+	textarea {
+		width: 100%;
+	}
+
+	/* Long lines wrap, so nothing has to be scrolled sideways. */
+	pre {
+		background: var(--surface);
+		padding: 0.5rem;
+		white-space: pre-wrap;
 		overflow-wrap: anywhere;
 	}
 </style>

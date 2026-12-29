@@ -354,6 +354,18 @@ test('works with the keyboard alone and keeps focus', async ({ page }) => {
 	await expect(replayButton).toBeFocused();
 	await focusIsVisible('replay button after the replay');
 
+	// The paste section sits between the replay button and the table.
+	const between = [
+		page.locator('summary', { hasText: 'Payload fields by source' }),
+		page.getByRole('textbox', { name: 'Payload as JSON' }),
+		page.getByRole('button', { name: 'Run payload', exact: true }),
+		page.getByRole('button', { name: 'Clear pasted payloads', exact: true })
+	];
+	for (const [position, stop] of between.entries()) {
+		await page.keyboard.press('Tab');
+		await expect(stop).toBeFocused();
+		await focusIsVisible(`stop ${position + 1} of the paste section`);
+	}
 	await page.keyboard.press('Tab');
 	const open = page.locator('main > table > tbody > tr').first().getByRole('button');
 	await expect(open).toHaveText('Open p001');
@@ -391,6 +403,10 @@ test('works with the keyboard alone and keeps focus', async ({ page }) => {
 	await expect(open).toBeFocused();
 	await focusIsVisible('open button after Close');
 
+	for (const stop of [...between].reverse()) {
+		await page.keyboard.press('Shift+Tab');
+		await expect(stop).toBeFocused();
+	}
 	await page.keyboard.press('Shift+Tab');
 	await expect(replayButton).toBeFocused();
 	await page.keyboard.press('Enter');
@@ -706,4 +722,210 @@ test('moves between the console and the reports', async ({ page }) => {
 		expect(row?.Outcome).toBe('Lead');
 		expect(row?.Owner.endsWith(teamLabel(misroute.actual))).toBe(true);
 	}
+});
+
+const NOT_PUBLISHED = 'It is not part of the published numbers.';
+const PASTED_NOTE = (count: number) =>
+	`This table includes ${count} pasted ${count === 1 ? 'payload' : 'payloads'} at the end. Pasted payloads are not part of the published numbers on the Reports page.`;
+
+const pasteSection = (page: Page) => page.getByRole('region', { name: 'Paste your own payload' });
+
+// Puts this text (or this value as JSON) in the paste box and presses Run payload.
+async function runPayload(page: Page, payload: unknown) {
+	const section = pasteSection(page);
+	await section
+		.getByRole('textbox', { name: 'Payload as JSON' })
+		.fill(typeof payload === 'string' ? payload : JSON.stringify(payload));
+	const button = section.getByRole('button', { name: 'Run payload', exact: true });
+	await button.click();
+	await expect(button).toBeFocused();
+}
+
+const formPayload = (id: string, email: string, more: Record<string, string> = {}) => ({
+	id,
+	source: 'form',
+	email,
+	first_name: 'Vee',
+	last_name: 'Sitor',
+	company: 'Visitor Works',
+	interest: 'demo',
+	...more
+});
+
+test('runs a pasted payload through every step', async ({ page }) => {
+	await replay(page);
+	const before = await tableRows(page);
+	// A lead with an owner is at a company the company table knows.
+	const known = before.find((row) => row.Outcome === 'Lead' && row.Owner !== 'Unassigned');
+	const [domain] = (known?.Company ?? '').split(' ');
+	expect(domain).toMatch(/\.example$/);
+
+	await runPayload(page, formPayload('mine-1', `visitor@${domain}`, { website: domain }));
+	await expect(page.getByRole('status')).toHaveText(
+		`Your payload ran as mine-1: it became a lead. ${NOT_PUBLISHED}`
+	);
+	const rows = await tableRows(page);
+	expect(rows).toHaveLength(241);
+	expect(rows.slice(0, 240).map((row) => row.Payload)).toEqual(before.map((row) => row.Payload));
+	const last = rows[240];
+	expect(last.Payload).toBe('mine-1');
+	expect(last.Outcome).toBe('Lead');
+	expect(last.Score).toMatch(/^\d+( \(MQL\))?$/);
+	expect(last.Owner).toMatch(/^[A-Z][a-z]+ [A-Z]\., .+$/);
+	await expect(page.locator('main')).toContainText(PASTED_NOTE(1));
+
+	await pasteSection(page).getByRole('button', { name: 'Open mine-1', exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	await expect(dialog).toHaveAccessibleName('Lead mine-1');
+	const headings = await dialog.getByRole('list', { name: 'Timeline' }).locator('> li h4').allInnerTexts();
+	expect(headings.map((heading) => heading.replace(/\s+/g, ' ').trim())).toEqual([
+		'Intake mine-1',
+		'Match by email mine-1',
+		'Merge fields',
+		'Company',
+		'Enrichment',
+		'Score',
+		'Routing'
+	]);
+});
+
+test('merges a pasted payload into a batch lead', async ({ page }) => {
+	await replay(page);
+	const lead = (await tableRows(page)).find((row) => row.Outcome === 'Lead');
+	const [local, domain] = (lead?.Detail ?? '').split('@');
+	expect(domain).toMatch(/\.example$/);
+
+	await runPayload(page, formPayload('mine-2', `${local}+again@${domain}`.toUpperCase()));
+	await expect(page.getByRole('status')).toHaveText(
+		`Your payload ran as mine-2: it was merged into lead ${lead?.Payload}. ${NOT_PUBLISHED}`
+	);
+	const rows = await tableRows(page);
+	expect(rows).toHaveLength(241);
+	expect(rows[240]).toMatchObject({
+		Payload: 'mine-2',
+		Outcome: 'Merged',
+		Detail: `Merged into ${lead?.Payload}`
+	});
+
+	await pasteSection(page).getByRole('button', { name: `Open ${lead?.Payload}`, exact: true }).click();
+	const dialog = page.getByRole('dialog');
+	await expect(dialog).toHaveAccessibleName(`Lead ${lead?.Payload}`);
+	await expect(dialog.locator('p', { hasText: /^Payloads:/ })).toContainText('mine-2 (Form)');
+});
+
+test('gives a plain reason for text that is not JSON or fails the schema', async ({ page }) => {
+	await replay(page);
+	const status = page.getByRole('status');
+	const batch = await tableRows(page);
+	// The page still replays after each paste, with the pasted payloads at the end.
+	const replaysWith = async (pasted: number) => {
+		await page.getByRole('button', { name: 'Replay batch', exact: true }).click();
+		await expect(status).toHaveText(
+			`Replay finished: ${240 + pasted} payloads, 186 leads, 30 merged, ${24 + pasted} rejected.`
+		);
+		const rows = await tableRows(page);
+		expect(rows.slice(0, 240)).toEqual(batch);
+		return rows;
+	};
+
+	await runPayload(page, '{not json');
+	await expect(status).toHaveText('Your payload was not run: the text is not JSON.');
+	expect(await tableRows(page)).toEqual(batch);
+	expect(await replaysWith(0)).toHaveLength(240);
+
+	await runPayload(page, '   ');
+	await expect(status).toHaveText('Your payload was not run: nothing was pasted.');
+	expect(await tableRows(page)).toEqual(batch);
+
+	await runPayload(page, '[1, 2]');
+	await expect(status).toContainText('it was rejected: payload is not a JSON object.');
+	let rows = await tableRows(page);
+	expect(rows).toHaveLength(241);
+	expect(rows[240]).toMatchObject({ Outcome: 'Rejected', Detail: 'payload is not a JSON object' });
+	expect(await replaysWith(1)).toHaveLength(241);
+
+	const withoutEmail: Record<string, unknown> = formPayload('mine-3', 'unused@nowhere.example');
+	delete withoutEmail.email;
+	await runPayload(page, withoutEmail);
+	await expect(status).toHaveText(
+		`Your payload ran as mine-3: it was rejected: email is missing. ${NOT_PUBLISHED}`
+	);
+	rows = await tableRows(page);
+	expect(rows).toHaveLength(242);
+	expect(rows[241]).toMatchObject({ Payload: 'mine-3', Outcome: 'Rejected', Detail: 'email is missing' });
+	expect(await replaysWith(2)).toHaveLength(242);
+	await expect(page.locator('main')).toContainText(PASTED_NOTE(2));
+});
+
+test('renames a pasted id that is already used', async ({ page }) => {
+	await replay(page);
+	const before = (await tableRows(page)).find((row) => row.Payload === 'p004');
+	const payload = { id: 'p004', source: 'chat', email: 'someone@newco.example', topic: 'sales' };
+
+	await runPayload(page, payload);
+	await expect(page.getByRole('status')).toContainText(
+		'Its id "p004" is already used, so it is shown as pasted-1.'
+	);
+	let rows = await tableRows(page);
+	expect(rows).toHaveLength(241);
+	expect(rows[240]).toMatchObject({ Payload: 'pasted-1', Outcome: 'Lead' });
+	expect(rows.find((row) => row.Payload === 'p004')).toEqual(before);
+
+	await runPayload(page, payload);
+	await expect(page.getByRole('status')).toContainText(
+		'Its id "p004" is already used, so it is shown as pasted-2.'
+	);
+	rows = await tableRows(page);
+	expect(rows).toHaveLength(242);
+	expect(rows[241]).toMatchObject({ Payload: 'pasted-2', Outcome: 'Merged', Detail: 'Merged into pasted-1' });
+	expect(new Set(rows.map((row) => row.Payload)).size).toBe(rows.length);
+});
+
+test('keeps a pasted payload on the page only', async ({ page }) => {
+	const { routing } = committedResults();
+	await page.goto('./');
+	await page.locator('button[data-ready]').waitFor();
+	const url = page.url();
+	const requests: string[] = [];
+	const record = (request: { url(): string }) => requests.push(request.url());
+	page.on('request', record);
+
+	await runPayload(page, formPayload('mine-4', 'private.person@secret.example'));
+	await expect(page.getByRole('status')).toContainText('Your payload ran as mine-4');
+	expect(await tableRows(page)).toHaveLength(241);
+	expect(requests).toEqual([]);
+	expect(page.url()).toBe(url);
+	expect(
+		await page.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie])
+	).toEqual([0, 0, '']);
+	page.off('request', record);
+
+	await page.getByRole('navigation', { name: 'Pages' }).getByRole('link', { name: 'Reports' }).click();
+	const main = page.locator('main');
+	await expect(main).toContainText('This run matches the committed results file.');
+	await expect(main).toContainText(
+		`Routing accuracy: ${routing.accuracy.count} of ${routing.accuracy.of} leads reached the expected team`
+	);
+	await expect(main).not.toContainText('mine-4');
+
+	await replay(page);
+	expect(await tableRows(page)).toHaveLength(240);
+	await expect(main).not.toContainText('This table includes');
+	await expect(main).not.toContainText('secret.example');
+});
+
+test('clears pasted payloads', async ({ page }) => {
+	await replay(page);
+	const batch = await tableRows(page);
+	await runPayload(page, formPayload('mine-5', 'visitor@newco.example'));
+	expect(await tableRows(page)).toHaveLength(241);
+	await expect(page.locator('main')).toContainText(PASTED_NOTE(1));
+
+	const clear = pasteSection(page).getByRole('button', { name: 'Clear pasted payloads', exact: true });
+	await clear.click();
+	await expect(page.getByRole('status')).toHaveText('Pasted payloads cleared.');
+	expect(await tableRows(page)).toEqual(batch);
+	await expect(page.locator('main')).not.toContainText('pasted payload at the end');
+	await expect(pasteSection(page).getByRole('button', { name: /^Open / })).toHaveCount(0);
+	await expect(clear).toBeFocused();
 });

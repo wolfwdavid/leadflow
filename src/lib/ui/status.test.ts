@@ -23,4 +23,35 @@ describe('statusText', () => {
 	it('reports a failure', () => {
 		expect(statusText({ phase: 'error', message: 'boom' })).toBe('Replay failed: boom');
 	});
+
+	it('reports what became of a pasted payload', () => {
+		const tail = ' It is not part of the published numbers.';
+		expect(statusText({ phase: 'pasted', id: 'mine-1', outcome: 'lead', renamedFrom: null })).toBe(
+			`Your payload ran as mine-1: it became a lead.${tail}`
+		);
+		expect(
+			statusText({ phase: 'pasted', id: 'mine-2', outcome: 'merged', leadId: 'p001', renamedFrom: null })
+		).toBe(`Your payload ran as mine-2: it was merged into lead p001.${tail}`);
+		expect(
+			statusText({
+				phase: 'pasted',
+				id: 'mine-3',
+				outcome: 'rejected',
+				reason: 'email is missing',
+				renamedFrom: null
+			})
+		).toBe(`Your payload ran as mine-3: it was rejected: email is missing.${tail}`);
+	});
+
+	it('says when a pasted id was already used', () => {
+		expect(statusText({ phase: 'pasted', id: 'pasted-1', outcome: 'lead', renamedFrom: 'p004' })).toBe(
+			'Your payload ran as pasted-1: it became a lead. Its id "p004" is already used, so it is shown as pasted-1. It is not part of the published numbers.'
+		);
+	});
+
+	it('gives a note as it is', () => {
+		expect(statusText({ phase: 'note', message: 'Pasted payloads cleared.' })).toBe(
+			'Pasted payloads cleared.'
+		);
+	});
 });
