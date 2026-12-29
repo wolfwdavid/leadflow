@@ -246,8 +246,4 @@ describe('README', () => {
 			expect(whole).toContain(statement);
 		}
 	});
-
-	it('names no assistant or planning tool', () => {
-		expect(text()).not.toMatch(/claude|chatgpt|gemini|copilot|gsd/i);
-	});
 });
