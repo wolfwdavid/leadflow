@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
 let failedResponses: string[];
@@ -521,4 +522,56 @@ test('gives the same owners on every replay', async ({ page }) => {
 	await expect(page.getByRole('status')).toContainText('Replaying');
 	await expect(page.getByRole('status')).toHaveText(FINISHED);
 	expect((await tableRows(page)).map((row) => row.Owner)).toEqual(first);
+});
+
+type Count = { count: number; of: number };
+type Results = {
+	quality: {
+		valid: Count;
+		rejected: Count;
+		rejectedByReason: { reason: string; count: number }[];
+		duplicatesMerged: Count;
+		wronglyMerged: Count;
+		enrichmentHits: Count;
+		staleHits: Count;
+	};
+	scoring: { mqls: Count; threshold: number };
+	routing: {
+		accuracy: Count;
+		unassigned: Count;
+		byTeam: { team: string; expected: number; correct: number; received: number }[];
+		causes: { cause: string; count: number }[];
+		misroutes: { lead: string; expected: string; actual: string; cause: string }[];
+		roundRobin: { team: string; owners: { owner: string; leads: number }[] }[];
+	};
+	attribution: { source: string; leads: number; mqls: number; routed: number; scoreSum: number }[];
+};
+
+// Playwright runs from the project root. Every expected number below is read from this file.
+const committedResults = () =>
+	JSON.parse(readFileSync('src/lib/data/results.json', 'utf8')) as Results;
+
+async function openReports(page: Page) {
+	await page.goto('./reports');
+	await page.locator('h1[data-ready]').waitFor();
+	return page.locator('main');
+}
+
+test('shows the reports and matches the committed results file', async ({ page }) => {
+	const { quality, scoring, routing } = committedResults();
+	const main = await openReports(page);
+	await expect(page.getByRole('heading', { level: 1 })).toHaveText('Reports');
+	await expect(main).toContainText('This run matches the committed results file.');
+	await expect(main).toContainText('invented');
+	const sentences = [
+		`Valid payloads: ${quality.valid.count} of ${quality.valid.of}`,
+		`Rejected payloads: ${quality.rejected.count} of ${quality.rejected.of}`,
+		`Duplicates merged: ${quality.duplicatesMerged.count} of ${quality.duplicatesMerged.of} duplicate payloads`,
+		`Enrichment hit rate: ${quality.enrichmentHits.count} of ${quality.enrichmentHits.of} leads`,
+		`Out-of-date enrichment values: ${quality.staleHits.count} of ${quality.staleHits.of} hits`,
+		`Marketing-qualified leads: ${scoring.mqls.count} of ${scoring.mqls.of} leads`,
+		`Routing accuracy: ${routing.accuracy.count} of ${routing.accuracy.of} leads reached the expected team`,
+		`Unassigned: ${routing.unassigned.count} of ${routing.unassigned.of} leads`
+	];
+	for (const sentence of sentences) await expect(main, sentence).toContainText(sentence);
 });

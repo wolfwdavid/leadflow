@@ -1,0 +1,391 @@
+{
+	"quality": {
+		"valid": {
+			"count": 216,
+			"of": 240
+		},
+		"rejected": {
+			"count": 24,
+			"of": 240
+		},
+		"rejectedByReason": [
+			{
+				"reason": "email \"…\" is not an email address",
+				"count": 6
+			},
+			{
+				"reason": "email is missing",
+				"count": 6
+			},
+			{
+				"reason": "plan must be one of free, trial, team",
+				"count": 4
+			},
+			{
+				"reason": "organisation is missing",
+				"count": 3
+			},
+			{
+				"reason": "booth_scan must be true or false",
+				"count": 2
+			},
+			{
+				"reason": "topic is missing",
+				"count": 2
+			},
+			{
+				"reason": "company is missing",
+				"count": 1
+			}
+		],
+		"duplicatesMerged": {
+			"count": 30,
+			"of": 36
+		},
+		"wronglyMerged": {
+			"count": 0,
+			"of": 30
+		},
+		"enrichmentHits": {
+			"count": 166,
+			"of": 186
+		},
+		"staleHits": {
+			"count": 40,
+			"of": 166
+		}
+	},
+	"scoring": {
+		"mqls": {
+			"count": 60,
+			"of": 186
+		},
+		"threshold": 50
+	},
+	"routing": {
+		"accuracy": {
+			"count": 164,
+			"of": 186
+		},
+		"unassigned": {
+			"count": 20,
+			"of": 186
+		},
+		"byTeam": [
+			{
+				"team": "smb-amer",
+				"expected": 31,
+				"correct": 30,
+				"received": 30
+			},
+			{
+				"team": "smb-intl",
+				"expected": 49,
+				"correct": 41,
+				"received": 42
+			},
+			{
+				"team": "mid-amer",
+				"expected": 9,
+				"correct": 3,
+				"received": 4
+			},
+			{
+				"team": "mid-intl",
+				"expected": 17,
+				"correct": 16,
+				"received": 16
+			},
+			{
+				"team": "ent-amer",
+				"expected": 45,
+				"correct": 41,
+				"received": 41
+			},
+			{
+				"team": "ent-intl",
+				"expected": 35,
+				"correct": 33,
+				"received": 33
+			}
+		],
+		"causes": [
+			{
+				"cause": "enrichment-miss",
+				"count": 20
+			},
+			{
+				"cause": "no-rule-matched",
+				"count": 0
+			},
+			{
+				"cause": "stale-size",
+				"count": 0
+			},
+			{
+				"cause": "incomplete-payload",
+				"count": 2
+			},
+			{
+				"cause": "unexplained",
+				"count": 0
+			}
+		],
+		"misroutes": [
+			{
+				"lead": "p003",
+				"expected": "mid-amer",
+				"actual": "unassigned",
+				"cause": "enrichment-miss"
+			},
+			{
+				"lead": "p004",
+				"expected": "smb-intl",
+				"actual": "unassigned",
+				"cause": "enrichment-miss"
+			},
+			{
+				"lead": "p037",
+				"expected": "ent-amer",
+				"actual": "unassigned",
+				"cause": "enrichment-miss"
+			},
+			{
+				"lead": "p040",
+				"expected": "smb-intl",
+				"actual": "unassigned",
+				"cause": "enrichment-miss"
+			},
+			{
+				"lead": "p072",
+				"expected": "mid-amer",
+				"actual": "unassigned",
+				"cause": "enrichment-miss"
+			},
+			{
+				"lead": "p077",
+				"expected": "smb-intl",
+				"actual": "unassigned",
+				"cause": "enrichment-miss"
+			},
+			{
+				"lead": "p080",
+				"expected": "mid-intl",
+				"actual": "mid-amer",
+				"cause": "incomplete-payload"
+			},
+			{
+				"lead": "p083",
+				"expected": "ent-amer",
+				"actual": "unassigned",
+				"cause": "enrichment-miss"
+			},
+			{
+				"lead": "p099",
+				"expected": "smb-intl",
+				"actual": "unassigned",
+				"cause": "enrichment-miss"
+			},
+			{
+				"lead": "p124",
+				"expected": "ent-amer",
+				"actual": "unassigned",
+				"cause": "enrichment-miss"
+			},
+			{
+				"lead": "p128",
+				"expected": "smb-intl",
+				"actual": "unassigned",
+				"cause": "enrichment-miss"
+			},
+			{
+				"lead": "p138",
+				"expected": "ent-intl",
+				"actual": "unassigned",
+				"cause": "enrichment-miss"
+			},
+			{
+				"lead": "p142",
+				"expected": "mid-amer",
+				"actual": "unassigned",
+				"cause": "enrichment-miss"
+			},
+			{
+				"lead": "p143",
+				"expected": "ent-intl",
+				"actual": "unassigned",
+				"cause": "enrichment-miss"
+			},
+			{
+				"lead": "p147",
+				"expected": "smb-intl",
+				"actual": "unassigned",
+				"cause": "enrichment-miss"
+			},
+			{
+				"lead": "p162",
+				"expected": "smb-intl",
+				"actual": "unassigned",
+				"cause": "enrichment-miss"
+			},
+			{
+				"lead": "p189",
+				"expected": "mid-amer",
+				"actual": "unassigned",
+				"cause": "enrichment-miss"
+			},
+			{
+				"lead": "p194",
+				"expected": "ent-amer",
+				"actual": "unassigned",
+				"cause": "enrichment-miss"
+			},
+			{
+				"lead": "p215",
+				"expected": "mid-amer",
+				"actual": "unassigned",
+				"cause": "enrichment-miss"
+			},
+			{
+				"lead": "p220",
+				"expected": "smb-amer",
+				"actual": "smb-intl",
+				"cause": "incomplete-payload"
+			},
+			{
+				"lead": "p221",
+				"expected": "mid-amer",
+				"actual": "unassigned",
+				"cause": "enrichment-miss"
+			},
+			{
+				"lead": "p229",
+				"expected": "smb-intl",
+				"actual": "unassigned",
+				"cause": "enrichment-miss"
+			}
+		],
+		"roundRobin": [
+			{
+				"team": "smb-amer",
+				"owners": [
+					{
+						"owner": "Imre V.",
+						"leads": 10
+					},
+					{
+						"owner": "Sola D.",
+						"leads": 10
+					},
+					{
+						"owner": "Tobin A.",
+						"leads": 10
+					}
+				]
+			},
+			{
+				"team": "smb-intl",
+				"owners": [
+					{
+						"owner": "Kaia R.",
+						"leads": 21
+					},
+					{
+						"owner": "Odo M.",
+						"leads": 21
+					}
+				]
+			},
+			{
+				"team": "mid-amer",
+				"owners": [
+					{
+						"owner": "Liv C.",
+						"leads": 2
+					},
+					{
+						"owner": "Pax H.",
+						"leads": 1
+					},
+					{
+						"owner": "Suri V.",
+						"leads": 1
+					}
+				]
+			},
+			{
+				"team": "mid-intl",
+				"owners": [
+					{
+						"owner": "Bram O.",
+						"leads": 8
+					},
+					{
+						"owner": "Nell T.",
+						"leads": 8
+					}
+				]
+			},
+			{
+				"team": "ent-amer",
+				"owners": [
+					{
+						"owner": "Cato W.",
+						"leads": 21
+					},
+					{
+						"owner": "Esme L.",
+						"leads": 20
+					}
+				]
+			},
+			{
+				"team": "ent-intl",
+				"owners": [
+					{
+						"owner": "Juno K.",
+						"leads": 11
+					},
+					{
+						"owner": "Rafe I.",
+						"leads": 11
+					},
+					{
+						"owner": "Tam O.",
+						"leads": 11
+					}
+				]
+			}
+		]
+	},
+	"attribution": [
+		{
+			"source": "form",
+			"leads": 48,
+			"mqls": 29,
+			"routed": 43,
+			"scoreSum": 2230
+		},
+		{
+			"source": "signup",
+			"leads": 47,
+			"mqls": 14,
+			"routed": 43,
+			"scoreSum": 1785
+		},
+		{
+			"source": "event",
+			"leads": 44,
+			"mqls": 7,
+			"routed": 38,
+			"scoreSum": 1365
+		},
+		{
+			"source": "chat",
+			"leads": 47,
+			"mqls": 10,
+			"routed": 42,
+			"scoreSum": 1525
+		}
+	]
+}
