@@ -40,32 +40,81 @@ test('carries the content security policy', async ({ page }) => {
 	expect(policy).not.toContain('http');
 });
 
-test('replays the batch', async ({ page }) => {
+const FINISHED = 'Replay finished: 240 payloads, 186 leads, 30 merged, 24 rejected.';
+const PRECEDENCE = 'form, then product sign-up, then event list, then chat';
+
+async function replay(page: Page) {
 	await page.goto('./');
 	await page.locator('button[data-ready]').waitFor();
 	await page.getByRole('button', { name: 'Replay batch', exact: true }).click();
-	await expect(page.getByRole('status')).toContainText('Replay finished');
+	await expect(page.getByRole('status')).toHaveText(FINISHED);
+}
 
-	const rows = page.locator('tbody').getByRole('row');
-	await expect(rows).toHaveCount(240);
-	// Columns: #, Payload, Source, Outcome, Detail.
-	const cells = await rows.evaluateAll((all) =>
-		all.map((row) => [...row.querySelectorAll('td')].map((cell) => cell.textContent?.trim() ?? ''))
-	);
-	const count = (column: number, text: string) =>
-		cells.filter((row) => row[column] === text).length;
-	expect(count(3, 'Lead')).toBe(216);
-	expect(count(3, 'Rejected')).toBe(24);
+// Every row of the payload table as an object keyed by its column heading.
+async function tableRows(page: Page): Promise<Record<string, string>[]> {
+	const table = page.getByRole('table', { name: 'Every payload in the batch, in order' });
+	return table.evaluate((element) => {
+		const clean = (cell: Element) => (cell.textContent ?? '').replace(/\s+/g, ' ').trim();
+		const headings = [...element.querySelectorAll('thead th')].map(clean);
+		return [...element.querySelectorAll('tbody tr')].map((row) =>
+			Object.fromEntries([...row.querySelectorAll('td')].map((cell, i) => [headings[i], clean(cell)]))
+		);
+	});
+}
+
+test('replays the batch', async ({ page }) => {
+	await replay(page);
+	const rows = await tableRows(page);
+	expect(rows).toHaveLength(240);
+	const count = (column: string, text: string) =>
+		rows.filter((row) => row[column] === text).length;
+	expect(count('Outcome', 'Lead')).toBe(186);
+	expect(count('Outcome', 'Merged')).toBe(30);
+	expect(count('Outcome', 'Rejected')).toBe(24);
 	for (const label of ['Form', 'Product sign-up', 'Event list', 'Chat']) {
-		expect(count(2, label), label).toBe(60);
+		expect(count('Source', label), label).toBe(60);
 	}
-	for (const row of cells.filter((row) => row[3] === 'Rejected')) {
-		expect(row[4], row[1]).not.toBe('');
+	for (const row of rows.filter((row) => row.Outcome === 'Rejected')) {
+		expect(row.Detail, row.Payload).not.toBe('');
 	}
 	await expect(page.locator('main')).toContainText('invented');
 });
 
-const FINISHED = 'Replay finished: 240 payloads, 216 leads, 0 merged, 24 rejected.';
+test('merges duplicates and links companies', async ({ page }) => {
+	await replay(page);
+	const rows = await tableRows(page);
+	expect(rows).toHaveLength(240);
+	const leads = rows.filter((row) => row.Outcome === 'Lead');
+	const merged = rows.filter((row) => row.Outcome === 'Merged');
+	expect(leads).toHaveLength(186);
+	expect(merged).toHaveLength(30);
+	expect(rows.filter((row) => row.Outcome === 'Rejected')).toHaveLength(24);
+
+	const leadIds = new Set(leads.map((row) => row.Payload));
+	for (const row of merged) {
+		expect(row.Detail, row.Payload).toMatch(/^Merged into p\d{3}$/);
+		// It names a lead that has its own row, and that is not itself.
+		expect(leadIds.has(row.Detail.slice(-4)), row.Payload).toBe(true);
+		expect(row.Company, row.Payload).toBe('');
+	}
+	for (const row of leads) {
+		expect(row.Company, row.Payload).toMatch(
+			/^[a-z]+\.example( \((1 other lead|\d+ other leads) at this company\))?$/
+		);
+		expect(row.Detail, row.Payload).toMatch(/^[a-z0-9.]+@[a-z]+\.example$/);
+	}
+	expect(leads.some((row) => /\.example \(\d+ other leads? at this company\)$/.test(row.Company))).toBe(
+		true
+	);
+	// The count beside a domain is the number of other lead rows with that domain.
+	for (const row of leads) {
+		const [domain] = row.Company.split(' ');
+		const others = leads.filter((other) => other.Company.split(' ')[0] === domain).length - 1;
+		const said = Number(/\((\d+) other/.exec(row.Company)?.[1] ?? 0);
+		expect(said, row.Payload).toBe(others);
+	}
+	await expect(page.locator('main')).toContainText(PRECEDENCE);
+});
 
 // Records the text of the status region once per painted frame, so a text that was set and
 // replaced before the browser painted is not counted: nobody saw or heard it.

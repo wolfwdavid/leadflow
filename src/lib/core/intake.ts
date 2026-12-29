@@ -3,15 +3,17 @@ import { SOURCES, type Intake, type LeadFields, type Source } from './types.ts';
 
 const text = z.string();
 // Surrounding whitespace is removed before the address is checked; nothing else is changed here.
-const base = { id: text, email: text.trim().pipe(z.email()) };
+// A required text field must say something: empty or only spaces is rejected, the value is kept as sent.
+const required = text.regex(/\S/);
+const base = { id: required, email: text.trim().pipe(z.email()) };
 
 const SCHEMAS = {
 	form: z.object({
 		...base,
 		source: z.literal('form'),
-		first_name: text,
-		last_name: text,
-		company: text,
+		first_name: required,
+		last_name: required,
+		company: required,
 		interest: z.enum(['demo', 'pricing', 'newsletter']),
 		website: text.optional(),
 		job_title: text.optional(),
@@ -20,8 +22,8 @@ const SCHEMAS = {
 	signup: z.object({
 		...base,
 		source: z.literal('signup'),
-		full_name: text,
-		workspace: text,
+		full_name: required,
+		workspace: required,
 		plan: z.enum(['free', 'trial', 'team']),
 		job_title: text.optional(),
 		country: text.optional()
@@ -29,9 +31,9 @@ const SCHEMAS = {
 	event: z.object({
 		...base,
 		source: z.literal('event'),
-		full_name: text,
-		organisation: text,
-		event: text,
+		full_name: required,
+		organisation: required,
+		event: required,
 		booth_scan: z.boolean(),
 		job_title: text.optional(),
 		country: text.optional()
@@ -73,8 +75,8 @@ function fields(data: Parsed): LeadFields {
 							country: data.country
 						}
 					: { name: data.name, company: data.company, website: data.website };
-	// A field the payload did not carry is absent, not undefined.
-	return Object.fromEntries(Object.entries(all).filter(([, value]) => value !== undefined));
+	// A field the payload did not carry, or sent empty, is absent: it must not win a merge.
+	return Object.fromEntries(Object.entries(all).filter(([, value]) => value?.trim()));
 }
 
 // One problem in plain words, field name first.
@@ -86,6 +88,7 @@ function sentence(issue: z.core.$ZodIssue, payload: Record<string, unknown>): st
 	if (issue.code === 'invalid_format' && issue.format === 'email') {
 		return `${field} "${String(value).trim()}" is not an email address`;
 	}
+	if (issue.code === 'invalid_format' && issue.format === 'regex') return `${field} is empty`;
 	if (issue.code === 'invalid_type' && issue.expected === 'boolean') {
 		return `${field} must be true or false`;
 	}
@@ -104,7 +107,7 @@ export function intake(payload: unknown, index: number): IntakeResult {
 		return { ok: false, payloadId: position, reason: 'payload is not a JSON object' };
 	}
 	const raw = payload as Record<string, unknown>;
-	const payloadId = typeof raw.id === 'string' ? raw.id : position;
+	const payloadId = typeof raw.id === 'string' && raw.id.trim() ? raw.id : position;
 	const source = SOURCES.find((known) => known === raw.source);
 	if (!source) {
 		return { ok: false, payloadId, reason: `source must be one of ${SOURCES.join(', ')}` };

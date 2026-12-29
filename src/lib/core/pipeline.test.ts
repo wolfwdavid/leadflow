@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { payloads, truth } from '#lib/data/batch.ts';
+import { normaliseEmail } from './dedupe.ts';
 import { run } from './pipeline.ts';
 
 const result = run(payloads);
+const MERGED_VARIANTS = ['case', 'whitespace', 'plus-tag'];
 
 describe('run on the batch', () => {
 	it('returns one row per payload, in batch order', () => {
@@ -11,22 +13,45 @@ describe('run on the batch', () => {
 		expect(result.rows.map((row) => row.payloadId)).toEqual(truth.map((entry) => entry.payloadId));
 	});
 
-	it('rejects exactly the malformed payloads', () => {
+	it('rejects the malformed, merges same-email duplicates and keeps everything else as a lead', () => {
 		for (const [index, row] of result.rows.entries()) {
-			const expected = truth[index].kind === 'malformed' ? 'rejected' : 'lead';
-			expect(row.outcome, row.payloadId).toBe(expected);
+			const entry = truth[index];
+			if (entry.kind === 'malformed') {
+				expect(row.outcome, row.payloadId).toBe('rejected');
+			} else if (entry.variant !== null && MERGED_VARIANTS.includes(entry.variant)) {
+				expect(row.outcome, row.payloadId).toBe('merged');
+				expect(row.leadId, row.payloadId).toBe(entry.duplicateOf);
+			} else {
+				// Clean, incomplete and other-mailbox duplicates: a different address is a different lead.
+				expect(row.outcome, row.payloadId).toBe('lead');
+				expect(row.leadId, row.payloadId).toBe(row.payloadId);
+			}
 		}
-		expect(result.rows.filter((row) => row.outcome === 'rejected')).toHaveLength(24);
-		expect(result.rows.filter((row) => row.outcome === 'lead')).toHaveLength(216);
+		const count = (outcome: string) => result.rows.filter((row) => row.outcome === outcome).length;
+		expect(count('lead')).toBe(186);
+		expect(count('merged')).toBe(30);
+		expect(count('rejected')).toBe(24);
+		expect(result.leads).toHaveLength(186);
 	});
 
-	it('gives every rejected row a reason and no lead, and every lead row its own id', () => {
+	it('keeps the six other-mailbox duplicates as separate leads at the same company', () => {
+		const others = truth.filter((entry) => entry.variant === 'other-mailbox');
+		expect(others).toHaveLength(6);
+		for (const entry of others) {
+			const lead = result.leads.find((candidate) => candidate.id === entry.payloadId);
+			expect(lead, entry.payloadId).toBeDefined();
+			expect(lead?.sameCompany, entry.payloadId).toContain(entry.duplicateOf);
+		}
+	});
+
+	it('gives every rejected row a reason and no lead, and every other row a lead that exists', () => {
+		const ids = new Set(result.leads.map((lead) => lead.id));
 		for (const row of result.rows) {
 			if (row.outcome === 'rejected') {
 				expect(row.reason, row.payloadId).toBeTruthy();
 				expect(row.leadId).toBeUndefined();
 			} else {
-				expect(row.leadId).toBe(row.payloadId);
+				expect(ids.has(row.leadId ?? ''), row.payloadId).toBe(true);
 				expect(row.reason).toBeUndefined();
 			}
 		}
@@ -51,18 +76,113 @@ describe('run on the batch', () => {
 		expect(Object.fromEntries(counts)).toEqual({ form: 60, signup: 60, event: 60, chat: 60 });
 	});
 
-	it('makes 216 leads, each with one payload and one intake step', () => {
-		expect(result.leads).toHaveLength(216);
+	it('puts every accepted payload in exactly one lead, under the lead of its first payload', () => {
+		const seen = new Set<string>();
 		for (const lead of result.leads) {
-			expect(lead.payloads).toHaveLength(1);
-			const [record] = lead.payloads;
-			expect(record.payloadId).toBe(lead.id);
-			expect(lead.email).toBe(record.email);
-			expect(lead.email).toBe(lead.email.trim());
-			expect(lead.steps).toEqual([
-				{ name: 'intake', payloadId: lead.id, input: payloads[record.index], output: record }
+			expect(lead.payloads[0].payloadId).toBe(lead.id);
+			expect(lead.payloads.map((record) => record.index)).toEqual(
+				lead.payloads.map((record) => record.index).sort((a, b) => a - b)
+			);
+			for (const record of lead.payloads) {
+				expect(seen.has(record.payloadId), record.payloadId).toBe(false);
+				seen.add(record.payloadId);
+				expect(normaliseEmail(record.email)).toBe(lead.email);
+				expect(result.rows[record.index].leadId).toBe(lead.id);
+			}
+		}
+		expect(seen.size).toBe(216);
+	});
+
+	it('gives no two leads the same normalised email', () => {
+		const emails = result.leads.map((lead) => lead.email);
+		expect(new Set(emails).size).toBe(emails.length);
+		for (const email of emails) expect(email).toBe(normaliseEmail(email));
+	});
+
+	it('gives two leads the same domain exactly when they are at the same company', () => {
+		const company = (leadId: string) =>
+			truth.find((entry) => entry.payloadId === leadId)?.companyId ?? null;
+		for (const lead of result.leads) {
+			const expected = result.leads
+				.filter((other) => other !== lead && company(other.id) === company(lead.id))
+				.map((other) => other.id);
+			expect(lead.sameCompany, lead.id).toEqual(expected);
+			expect(lead.sameCompany).not.toContain(lead.id);
+			expect(lead.domain, lead.id).toMatch(/^[a-z]+\.example$/);
+		}
+		expect(result.leads.some((lead) => lead.domainFrom === 'website')).toBe(true);
+		expect(result.leads.some((lead) => lead.domainFrom === 'email')).toBe(true);
+	});
+
+	it('records every step of every lead in order, with its input and output', () => {
+		for (const lead of result.leads) {
+			const perPayload = lead.payloads.flatMap(() => ['intake', 'match']);
+			expect(lead.steps.map((step) => step.name), lead.id).toEqual([
+				...perPayload,
+				'merge',
+				'company'
 			]);
-			expect(lead.steps[0].input).toBe(payloads[record.index]);
+			lead.payloads.forEach((record, position) => {
+				const [intake, match] = lead.steps.slice(position * 2);
+				expect(intake).toEqual({
+					name: 'intake',
+					payloadId: record.payloadId,
+					input: payloads[record.index],
+					output: record
+				});
+				expect(match).toEqual({
+					name: 'match',
+					payloadId: record.payloadId,
+					input: { email: record.email },
+					output: {
+						normalisedEmail: lead.email,
+						result: position === 0 ? 'new lead' : `merged into ${lead.id}`
+					}
+				});
+			});
+			const [merge, company] = lead.steps.slice(-2);
+			expect(merge).toEqual({
+				name: 'merge',
+				payloadId: lead.id,
+				input: lead.payloads.map(({ payloadId, source, fields }) => ({ payloadId, source, fields })),
+				output: lead.fields
+			});
+			expect(company).toEqual({
+				name: 'company',
+				payloadId: lead.id,
+				input: { website: lead.fields.website?.value ?? null, email: lead.email },
+				output: { domain: lead.domain, from: lead.domainFrom, sameCompany: lead.sameCompany }
+			});
+		}
+	});
+
+	it('has leads with one, two and more payloads, each with the matching number of steps', () => {
+		const sizes = new Set(result.leads.map((lead) => lead.payloads.length));
+		expect(sizes.has(1)).toBe(true);
+		expect(sizes.has(2)).toBe(true);
+		const two = result.leads.find((lead) => lead.payloads.length === 2);
+		expect(two?.steps.map((step) => step.name)).toEqual([
+			'intake',
+			'match',
+			'intake',
+			'match',
+			'merge',
+			'company'
+		]);
+		expect(two?.steps[3].output).toEqual({
+			normalisedEmail: two?.email,
+			result: `merged into ${two?.id}`
+		});
+	});
+
+	it('names for every merged field a payload of that lead which carries that value', () => {
+		for (const lead of result.leads) {
+			for (const [name, merged] of Object.entries(lead.fields)) {
+				const origin = lead.payloads.find((record) => record.payloadId === merged.from);
+				expect(origin?.fields[name as keyof typeof origin.fields], `${lead.id} ${name}`).toBe(
+					merged.value
+				);
+			}
 		}
 	});
 
@@ -85,5 +205,26 @@ describe('run', () => {
 			],
 			leads: []
 		});
+	});
+
+	it('keeps the first payload as the lead id even when a later source wins the fields', () => {
+		const chat = { id: 'a1', source: 'chat', email: 'Ada.Quill17@Alderworks.example', topic: 'sales', name: 'A. Quill' };
+		const form = { id: 'a2', source: 'form', email: ' ada.quill17+form@alderworks.example', first_name: 'Ada', last_name: 'Quill', company: 'Alderworks', interest: 'demo', website: 'https://www.alderworks.example/' };
+		const other = { id: 'a3', source: 'chat', email: 'aquill17@alderworks.example', topic: 'other' };
+		const { rows, leads } = run([chat, form, other]);
+		expect(rows.map((row) => [row.outcome, row.leadId])).toEqual([
+			['lead', 'a1'],
+			['merged', 'a1'],
+			['lead', 'a3']
+		]);
+		expect(leads.map((lead) => lead.id)).toEqual(['a1', 'a3']);
+		expect(leads[0].email).toBe('ada.quill17@alderworks.example');
+		expect(leads[0].fields).toEqual({
+			name: { value: 'Ada Quill', from: 'a2' },
+			company: { value: 'Alderworks', from: 'a2' },
+			website: { value: 'https://www.alderworks.example/', from: 'a2' }
+		});
+		expect(leads[0]).toMatchObject({ domain: 'alderworks.example', domainFrom: 'website', sameCompany: ['a3'] });
+		expect(leads[1]).toMatchObject({ domain: 'alderworks.example', domainFrom: 'email', sameCompany: ['a1'] });
 	});
 });

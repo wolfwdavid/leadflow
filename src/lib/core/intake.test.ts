@@ -112,6 +112,18 @@ describe('intake accepts', () => {
 		expect(result.ok && result.record.fields).toStrictEqual({});
 	});
 
+	it('a required text field with spaces around it, unchanged', () => {
+		const result = intake({ ...form, company: ' Alderworks ' }, 0);
+		expect(result.ok && result.record.fields.company).toBe(' Alderworks ');
+	});
+
+	it('an optional field that is empty or only spaces, as a field the payload does not have', () => {
+		const result = intake({ ...chat, name: '', company: '  ', website: '\t' }, 3);
+		expect(result.ok && result.record.fields).toStrictEqual({});
+		const filled = intake({ ...form, job_title: ' ', country: '' }, 0);
+		expect(filled.ok && Object.keys(filled.record.fields)).toEqual(['name', 'company', 'website']);
+	});
+
 	it('an email with surrounding spaces, upper-case letters or a plus-tag, trimming only', () => {
 		for (const [received, kept] of [
 			['  ada.quill1@alderworks.example ', 'ada.quill1@alderworks.example'],
@@ -166,6 +178,32 @@ describe('intake rejects in plain words', () => {
 	it('a text field that is not text', () => {
 		expect(reason({ ...form, company: 12 })).toBe('company must be text');
 		expect(reason({ ...form, email: 12 })).toBe('email must be text');
+	});
+
+	it('a required text field that is empty or only spaces', () => {
+		const cases: [Record<string, unknown>, string[]][] = [
+			[form, ['first_name', 'last_name', 'company']],
+			[signup, ['full_name', 'workspace']],
+			[event, ['full_name', 'organisation', 'event']]
+		];
+		for (const [payload, required] of cases) {
+			for (const field of required) {
+				for (const blank of ['', '   ', '\t\n']) {
+					expect(reason({ ...payload, [field]: blank }), field).toBe(`${field} is empty`);
+				}
+			}
+		}
+		expect(reason({ ...form, email: '  ' })).toBe('email "" is not an email address');
+		expect(reason({ ...form, company: '', last_name: ' ' })).toBe(
+			'last_name is empty; company is empty'
+		);
+	});
+
+	it('an id that is empty or only spaces, naming the payload by its position', () => {
+		for (const blank of ['', '  ']) {
+			expect(reason({ ...form, id: blank })).toBe('id is empty');
+			expect(intake({ ...form, id: blank }, 6).payloadId).toBe('p007');
+		}
 	});
 
 	it('a value that is not an object', () => {
